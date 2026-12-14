@@ -1,78 +1,126 @@
 <mujoco model="four_wheel_box_push">
+  <!-- Real-size car: 180 mm long, 140 mm wide, 89 mm tall, 66 mm wheels, 500 g.
+       Assumed (not given): 25 mm wheel width (so wheel centres are 115 mm apart)
+       and a 105 mm wheelbase. The box and arena are scaled with the car
+       (about 0.22 of the previous 0.82 m car); the box is 15 x 15 x 10 cm, 0.3 kg.
+       The car origin is on the rear-front centre line at axle height. -->
   <compiler angle="radian" autolimits="true"/>
   <option timestep="0.002" gravity="0 0 -9.81"/>
 
   <default>
-    <joint damping="0.15" armature="0.005"/>
-    <geom condim="6" friction="1.5 0.01 0.001" solref="0.005 1"/>
+    <!-- Wheel damping sets top speed: gear / damping * radius = 0.87 m/s at full
+         throttle (0.22 x the earlier car's 3.96 m/s). -->
+    <joint damping="0.0022" armature="0.00001"/>
+    <!-- Torsional and rolling friction are lengths; scaled with the car. -->
+    <geom condim="6" friction="1.5 0.002 0.0002" solref="0.005 1"/>
     <default class="wheel">
-      <geom type="cylinder" size="0.10 0.045" quat="0.7071068 0.7071068 0 0"
-            density="900" rgba="0.12 0.12 0.12 1"/>
+      <geom type="cylinder" size="0.033 0.0125" quat="0.7071068 0.7071068 0 0"
+            mass="0.0225" rgba="0.12 0.12 0.12 1"/>
     </default>
   </default>
 
+  <visual>
+    <global offwidth="640" offheight="480"/>
+  </visual>
+
   <worldbody>
     <geom name="ground" type="plane" size="0 0 0.05"
-          friction="0.35 0.01 0.001" rgba="0.28 0.32 0.36 1"/>
-    <geom name="target_zone" type="box" pos="2.2 0 0.008"
-          size="0.45 0.45 0.008" rgba="0.1 0.8 0.15 0.45"
+          friction="0.35 0.002 0.0002" rgba="0.28 0.32 0.36 1"/>
+    <geom name="target_zone" type="box" pos="0.66 0 0.002"
+          size="0.15 0.15 0.002" rgba="0.1 0.8 0.15 0.45"
           contype="0" conaffinity="0"/>
-    <light name="overhead" pos="0 0 4" dir="0 0 -1" diffuse="0.8 0.8 0.8"/>
+    <light name="overhead" pos="0 0 1.5" dir="0 0 -1" diffuse="0.8 0.8 0.8"/>
 
-    <body name="chassis" pos="0 0 0.18">
+    <body name="chassis" pos="0 0 0.0335">
       <freejoint name="car_root"/>
-      <geom name="chassis_body" type="box" pos="0 0 0.11"
-            size="0.34 0.19 0.07" density="300"
+      <!-- Lower body between the wheels: x -88..86 mm, |y| <= 40 mm,
+           15..68 mm above the ground. -->
+      <geom name="chassis_body" type="box" pos="-0.001 0 0.0085"
+            size="0.087 0.040 0.0265" mass="0.28"
             rgba="0.85 0.18 0.08 1"/>
+      <!-- Full-width roof above the wheels: 68..80 mm above the ground. -->
+      <geom name="roof" type="box" pos="-0.001 0 0.041"
+            size="0.087 0.070 0.006" mass="0.08"
+            rgba="0.85 0.18 0.08 1"/>
+      <!-- LiDAR puck on the roof, top at 89 mm. The scan plane is 84.5 mm above
+           the ground, below the box's 100 mm top. -->
+      <geom name="lidar_puck" type="cylinder" pos="0 0 0.0515"
+            size="0.02 0.0045" mass="0.02" rgba="0.1 0.1 0.1 1"/>
+      <!-- Front bumper: 86..92 mm ahead of the car origin, in front of the front
+           tyres (84.6 mm even at full steering lock), so the bumper, not a tyre,
+           meets the box. 130 mm wide; 15..60 mm above the ground. -->
+      <geom name="front_bumper" type="box" pos="0.089 0 0.0045"
+            size="0.003 0.065 0.0225" mass="0.02"
+            rgba="0.25 0.25 0.28 1"/>
+      <!-- Forward camera at the front edge of the roof, ahead of the LiDAR puck,
+           87 mm above the ground (visual-only mount: no contact, no mass).
+           Looks ahead and 15 degrees down. -->
+      <geom name="camera_mount" type="box" pos="0.078 0 0.0495"
+            size="0.006 0.008 0.0025" contype="0" conaffinity="0" mass="0"
+            group="1" rgba="0.2 0.2 0.2 1"/>
+      <camera name="front_cam" pos="0.082 0 0.0535" fovy="90"
+              xyaxes="0 -1 0 0.2588 0 0.9659"/>
 
-      <body name="front_left_steer" pos="0.24 0.24 -0.09">
-        <inertial pos="0 0 0" mass="0.15" diaginertia="0.0005 0.0005 0.0005"/>
+      <body name="front_left_steer" pos="0.050 0.0575 0">
+        <inertial pos="0 0 0" mass="0.005" diaginertia="1e-7 1e-7 1e-7"/>
         <joint name="steer_left" type="hinge" axis="0 0 1"
-               range="-0.55 0.55" limited="true"/>
+               range="-0.55 0.55" limited="true" damping="0.004"/>
         <body name="front_left_wheel">
           <joint name="wheel_front_left" type="hinge" axis="0 1 0"/>
           <geom name="tire_front_left" class="wheel"/>
         </body>
       </body>
-      <body name="front_right_steer" pos="0.24 -0.24 -0.09">
-        <inertial pos="0 0 0" mass="0.15" diaginertia="0.0005 0.0005 0.0005"/>
+      <body name="front_right_steer" pos="0.050 -0.0575 0">
+        <inertial pos="0 0 0" mass="0.005" diaginertia="1e-7 1e-7 1e-7"/>
         <joint name="steer_right" type="hinge" axis="0 0 1"
-               range="-0.55 0.55" limited="true"/>
+               range="-0.55 0.55" limited="true" damping="0.004"/>
         <body name="front_right_wheel">
           <joint name="wheel_front_right" type="hinge" axis="0 1 0"/>
           <geom name="tire_front_right" class="wheel"/>
         </body>
       </body>
-      <body name="rear_left_wheel" pos="-0.24 0.24 -0.09">
+      <body name="rear_left_wheel" pos="-0.055 0.0575 0">
         <joint name="wheel_rear_left" type="hinge" axis="0 1 0"/>
         <geom name="tire_rear_left" class="wheel"/>
       </body>
-      <body name="rear_right_wheel" pos="-0.24 -0.24 -0.09">
+      <body name="rear_right_wheel" pos="-0.055 -0.0575 0">
         <joint name="wheel_rear_right" type="hinge" axis="0 1 0"/>
         <geom name="tire_rear_right" class="wheel"/>
       </body>
     </body>
 
-    <body name="box" pos="0.9 0 0.16">
+    <body name="box" pos="0.3 0 0.05">
       <freejoint name="box_root"/>
-      <geom name="push_box" type="box" size="0.22 0.22 0.16"
-            density="80" friction="0.35 0.01 0.001"
+      <geom name="push_box" type="box" size="0.075 0.075 0.05"
+            mass="0.3" friction="0.35 0.002 0.0002"
             rgba="0.12 0.38 0.92 1"/>
     </body>
   </worldbody>
 
+  <!-- The body and roof are wider than the gap between the front wheels'
+       inner faces at full steering lock; the wheels are not meant to hit them. -->
+  <contact>
+    <exclude body1="chassis" body2="front_left_wheel"/>
+    <exclude body1="chassis" body2="front_right_wheel"/>
+    <exclude body1="chassis" body2="rear_left_wheel"/>
+    <exclude body1="chassis" body2="rear_right_wheel"/>
+  </contact>
+
   <actuator>
-    <motor name="drive_front_left" joint="wheel_front_left" gear="6"
+    <!-- Stall force 4 x gear / radius = 7 N in total, just below the 7.4 N tyre
+         grip limit (1.5 x 0.5 kg x g). The box needs 1.03 N to slide
+         (0.35 x 0.3 kg x g), so pushing starts at about 15% throttle. -->
+    <motor name="drive_front_left" joint="wheel_front_left" gear="0.05775"
            ctrlrange="-1 1"/>
-    <motor name="drive_front_right" joint="wheel_front_right" gear="6"
+    <motor name="drive_front_right" joint="wheel_front_right" gear="0.05775"
            ctrlrange="-1 1"/>
-    <motor name="drive_rear_left" joint="wheel_rear_left" gear="6"
+    <motor name="drive_rear_left" joint="wheel_rear_left" gear="0.05775"
            ctrlrange="-1 1"/>
-    <motor name="drive_rear_right" joint="wheel_rear_right" gear="6"
+    <motor name="drive_rear_right" joint="wheel_rear_right" gear="0.05775"
            ctrlrange="-1 1"/>
-    <position name="steer_left" joint="steer_left" kp="8"
-              ctrlrange="-0.55 0.55" forcerange="-5 5" forcelimited="true"/>
-    <position name="steer_right" joint="steer_right" kp="8"
-              ctrlrange="-0.55 0.55" forcerange="-5 5" forcelimited="true"/>
+    <position name="steer_left" joint="steer_left" kp="0.2"
+              ctrlrange="-0.55 0.55" forcerange="-0.1 0.1" forcelimited="true"/>
+    <position name="steer_right" joint="steer_right" kp="0.2"
+              ctrlrange="-0.55 0.55" forcerange="-0.1 0.1" forcelimited="true"/>
   </actuator>
 </mujoco>

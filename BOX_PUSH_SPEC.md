@@ -7,39 +7,120 @@ they do not define separate tasks.
 ## Task
 
 A four-wheel car must push a free box into a fixed target zone and keep it there
-for consecutive control steps. The simulator uses `box_push.xml`, a 0.002 s
-physics timestep, and six continuous car controls. Episodes end on success or
-truncate at the configurable horizon.
+for consecutive control steps. The simulator uses `box_push.xml` and a 0.002 s
+physics timestep. Episodes end on success or truncate at the configurable
+horizon.
+
+### Real-size car (2026-12-06)
+
+The model matches the real car: 500 g, 180 mm long, 140 mm wide, 89 mm tall,
+with 66 mm wheels. Wheel width (25 mm, so wheel centres are 115 mm apart) and
+wheelbase (105 mm) were not measured and are assumed. A full-width bumper sits
+in front of the front tyres. The box is a 15 x 15 x 10 cm, 0.3 kg carton, and
+all task distances are the earlier 0.82 m car's values times about 0.22
+(`SCALE` in `box_push.py`): target at 0.66 m, square zone half-width 0.15 m.
+Speeds scale the same way, so the task takes about as many seconds as before:
+top speed is 0.86 m/s (3.96 m/s before) and the 0.17 s acceleration time is
+short, as for a small electric car. The 4 drive motors give 7 N of stall force
+together, just below the 7.4 N the tyres can grip. The box needs 1.03 N to
+slide, so pushing starts at about 15% throttle and the box exceeds its speed
+limit above about 30%. At full steering lock and 20% throttle the car turns on
+a 0.22 m radius (1.2 car lengths; 1.4 before). The car's mass, motor forces
+and steering servo are estimates for a hobby car of this size; measure the
+real car's top speed and turning radius to calibrate them.
+
+Before this change the reported car and box speeds were wrong. The velocity
+was read in the car's inertial frame. Once the bumper was added, that frame's
+axes were rotated about 90 degrees from the car's, so the forward speed came
+out about 13 times too low. The speed penalty, the box speed limit, the
+success speed check and the policy's velocity inputs were all affected. They
+now use the car's body frame, or world axes for the box.
 
 The observation contains car planar position and heading, car-frame
 forward/lateral/yaw velocity, a 360-degree range-only LiDAR scan, and target
-planar position. The default LiDAR has 32 rays, a 4 m maximum range, and 1 cm
-Gaussian range noise; no return is reported as maximum range. The car's own
+planar position, then the fraction of the episode remaining (1 at reset, 0
+at the time limit). PPO uses `gamma = 0.999`, so a state's value depends on how
+much step cost remains, and the policy cannot infer that from the other
+observations. The default LiDAR is on the roof, scanning 84.5 mm above the
+ground (below the box's 100 mm top), with 32 rays, a 1 m maximum range, and
+2 mm Gaussian range noise; no return is reported as maximum range. The car's own
 geometry is excluded from the scan. The box pose is not exposed directly to the
-policy. Actions are six finite values in `[-1, 1]`.
+policy. Actions are two finite values in `[-1, 1]`: throttle, applied equally
+to all four drive motors, and steering, scaled so that `±1` reaches the
+`±0.55 rad` steering-joint limit. With independent wheel torques a random
+policy turns the car like a tank whenever the left and right torques differ.
+`throttle_limit` (default `1.0`, no cap; `--throttle-limit` in the training,
+evaluation and viewer scripts) clips the throttle command to
+`±throttle_limit`. At `0.25` a steady push keeps the box under its speed limit
+and the car under its own. The action space stays `[-1, 1]`, so a model
+trained without the cap can continue training under it.
 
-The shaped reward uses progress toward the box and target, plus a small
-`-0.01` step cost and a `+10` success reward. Positive box-to-target progress
-is credited only while the front bumper contacts the box; moving the box
-toward the target after a kick does not earn that reward. Success requires the
-box's full yaw-adjusted footprint to fit inside the square target zone for five
-consecutive steps by default. Reward shaping and success also require the box
+An optional forward camera (`front_cam`, at the front edge of the roof, 87 mm
+above the ground, 15 degrees down, 90-degree vertical field of view) can be added
+with `BoxPushSettings(camera=True)` or `--camera` in the training, evaluation
+and viewer scripts. The observation then becomes a dict: `state` is the vector
+above and `image` is a `48x48x3` uint8 RGB frame (`--camera-width` and
+`--camera-height`, at least 36 pixels each). Training uses SB3's
+`MultiInputPolicy`, which adds a CNN encoder for the image. The policy camera
+renders without shadows, which made each frame about 4x cheaper on the
+integrated GPU used here. Its mount has no mass or contacts and is invisible to
+the LiDAR, so camera-off runs are unchanged. Camera and LiDAR-only models need
+matching `--camera` flags at evaluation, because their observation spaces
+differ.
+
+The shaped reward uses box progress toward the target, plus a small
+`-0.01` step cost and a `+10` success reward. Box-to-target progress is scaled by `box_progress_reward_scale` (default `22.7`
+per metre, which is 5 per metre divided by the 0.22 scale). Positive progress
+is credited only while the front bumper is in recent contact with the box: it
+touched the box within the contact grace time (default `0.25 s`). Pushing makes
+the bumper bounce on and off the box for a few control steps at a time, and the
+box keeps sliding during those gaps, so they count as pushing. Moving the box
+toward the target after a kick, once contact has lapsed, does not earn that
+reward. Success requires the
+box's full yaw-adjusted footprint to fit inside the square target zone while the
+box is nearly at rest (`success_max_box_speed`, default `0.011 m/s`) for 50
+consecutive control steps (0.5 s) by default, so a box sliding through the zone
+does not count. Reward shaping and success also require the box
 to remain near the ground and below the configurable speed limit, which
-defaults to `0.5 m/s`. Additional penalties discourage car speeds above
-`1 m/s`, losing physical contact between the box and the front face of the car
-chassis (the bumper), and pushing the box through or out of the target zone.
-Defaults are a speed-penalty weight of `5.0`, a `3.0` contact-loss penalty,
-and a `2.0` target-overshoot penalty. The speed penalty scales with excess
-speed and elapsed control time; contact-loss and target-overshoot penalties
-are applied once per event.
+defaults to `0.11 m/s`. Additional penalties discourage car speeds above
+`0.22 m/s` and pushing the box through or out of the target zone. Defaults are a
+speed-penalty weight of `22.7` per m/s and a `2.0` target-overshoot penalty. Overshoot means the box centre's path
+during a step touched the square zone and ended outside it. The speed penalty scales with excess
+speed and elapsed control time; the target-overshoot penalty is applied once
+per event. There is no contact-loss penalty: the push reward already stops once
+contact lapses, and stopping to let the box settle in the zone, the correct
+ending, always loses contact. Contact counts as lost (reported as
+`lost_bumper_contact` in the step info) only after the bumper has been off the
+box for the full grace time. There is no separate box-lift penalty: the policy cannot observe box
+height, and a box centre more than 25 mm above its resting height already counts as not physically
+controlled, which costs `uncontrolled_box_penalty` (default `0.05`, five times
+the step cost) per step and switches off shaping and success. There is no
+car-to-box approach term: episodes start with the car touching the box, and
+closing the distance between centres does not mean being behind the box.
+Episodes start with the car's front, including the front wheels, 1 mm into the
+box's rear face, allowing for both yaws, so the car can push from rest without
+a launch impulse at reset.
 
 ## Curriculum and settings
 
 `BoxPushSettings` centralizes target location and square-zone half-width,
 success hold time, horizon, frame skip, box speed limit, speed and event
 penalty weights, physics mismatch scales, and curriculum stage. The easy stage
-starts aligned and near the target. The randomized stage varies car/box lateral
-offsets, headings, and box distance.
+starts aligned, with the box `easy_box_distance` (default `0.09 m`) before the
+target, so about 15 mm of pushing fits it in the zone and an untrained policy
+can discover the success reward. The task is pushing from behind: the randomized stage offsets the car
+sideways from the box by at most `car_lateral_offset_max` (default `0.055 m`),
+where the bumper still overlaps the box, and the fixed evaluation starts put
+the box 0.35 m before the target with car offsets of `-44` to `44 mm`. Results
+from before 2026-12-06 are not comparable: the car, box, arena and grid all
+changed. The randomized stage also
+varies the box's lateral position, headings, and box distance: by default the box starts 0.09 to 0.50 m
+before the target (`randomized_box_distance_min` and `_max`) and up to
+0.10 m to either side (`randomized_box_lateral_max`), so some starts
+stay as winnable as the easy stage while others are far. Episodes last up to
+1,500 control steps (15 s). In a scripted check, pushing at 25% throttle
+and then stopping brings the box from the 0.35 m evaluation start into the
+zone in 4.8 s, including the 0.5 s hold.
 `reset(options={"start_pose": ...})` supports exact reproducible starts.
 
 `ActionLatency` delays actions by a configurable number of control steps.
@@ -71,13 +152,35 @@ steps in randomized starts. `--easy-steps`, `--timesteps`, `--num-envs`,
 `--noise-std`, `--box-mass-scale`, and `--friction-scale` are configurable. PPO
 collects full rollout batches, so the actual count can exceed the requested
 budget; the config records both counts and the actual steps in each stage.
+Command-line defaults are read from `BoxPushSettings`, so they cannot drift
+from the environment, and the saved config records every setting of the
+randomized stage under `settings`, including those with no command-line option.
 `--box-floor-friction` adjusts the carton/floor sliding coefficient; keep it the
 same for training and evaluation runs being compared.
 The speed and event penalties are configurable with `--car-speed-limit`,
-`--car-speed-penalty-per-second`, `--lost-bumper-contact-penalty`, and
-`--target-overshoot-penalty`.
+`--car-speed-penalty-per-second`, `--target-overshoot-penalty`, and
+`--uncontrolled-box-penalty`. PPO uses `gamma = 0.999`: at 100 control steps
+per second, `0.99` looks only about 1 s ahead, while `0.999` looks about 10 s
+ahead, longer than an episode. PPO also uses a small entropy bonus
+(`ent_coef = 0.005`) to keep exploring: with `0` and no time feature, a policy
+learned to reverse away from the box after its first update and never
+returned.
 Use the same `--max-box-speed` setting for training and evaluation when
 comparing policies.
+`--resume-from` continues a checkpoint with its environment streams restarted
+from `--seed`; a different `--seed` branches the run. `--stop-at-steps` ends
+such a branch early while the learning-rate and curriculum schedules still run
+to `--timesteps`. `--throttle-noise-cap` and `--steer-noise-cap` hold each
+action's learned noise (the policy's standard deviation) at or below a value
+from `--throttle-noise-cap-from-steps` and `--steer-noise-cap-from-steps` on,
+lowering it before each rollout; an action without a cap keeps its learned
+noise, and deterministic actions don't use either. The saved config records
+the step each cap first applied and the final noise of each action.
+`--alignment-reward-scale` (training episodes only, default 0 = off) pays this
+much per metre the box's sideways offset from the target shrinks during a
+controlled push with recent bumper contact, and charges as much per metre it
+grows at any time, so an episode earns at most its start offset times the
+scale.
 The sensor is configurable with `--lidar-num-rays`, `--lidar-max-range`, and
 `--lidar-noise-std`. Policies trained with the previous direct box-pose
 observation are incompatible and must not be evaluated in this sensor setup.

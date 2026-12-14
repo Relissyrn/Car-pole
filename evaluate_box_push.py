@@ -6,18 +6,26 @@ from pathlib import Path
 import numpy as np
 from stable_baselines3 import PPO
 
-from box_push import BoxPushSettings, make_environment
+from box_push import BoxPushSettings, car_x_behind_box, make_environment
+
+DEFAULTS = BoxPushSettings()
 
 
-CAR_Y_VALUES = (-0.6, -0.3, 0.0, 0.3, 0.6)
+# Real-size car (box_push.xml): the box starts 350 mm before the target and
+# the car is offset sideways by up to 44 mm, behind the box (training samples
+# up to 55 mm). These are the earlier grid (1.6 m, +/-0.2 m for a 0.82 m car)
+# scaled by 0.22. Results from before 2026-12-06 are not comparable: the car,
+# box, arena and grid all changed.
+EVAL_BOX_DISTANCE = 0.35
+CAR_Y_VALUES = (-0.044, -0.022, 0.0, 0.022, 0.044)
 CAR_YAW_VALUES = (-0.25, -0.08, 0.08, 0.25)
 
 
 def fixed_evaluation_starts(target_x, target_y):
-    box_x = target_x - 1.6
+    box_x = target_x - EVAL_BOX_DISTANCE
     return tuple(
         {
-            "car_x": box_x - 0.54,
+            "car_x": car_x_behind_box(box_x, car_yaw, 0.0),
             "car_y": target_y + car_y,
             "car_yaw": car_yaw,
             "box_x": box_x,
@@ -27,6 +35,23 @@ def fixed_evaluation_starts(target_x, target_y):
         for car_yaw in CAR_YAW_VALUES
         for car_y in CAR_Y_VALUES
     )
+
+
+# Reset seeds for --random-starts: away from the training (small) and
+# validation (1,000,000) seeds, and the same for every model.
+RANDOM_START_SEED_BASE = 3_000_000
+
+
+def random_training_starts(settings, count):
+    """Sample `count` start poses from the randomized training range."""
+    env = make_environment(settings)
+    try:
+        return tuple(
+            env.reset(seed=RANDOM_START_SEED_BASE + index)[1]["start_pose"]
+            for index in range(count)
+        )
+    finally:
+        env.close()
 
 
 def _spread(values):
@@ -55,7 +80,7 @@ def _heatmap_svg(success_rates):
         x = left + column * cell_width
         elements.append(
             f'<text x="{x + cell_width / 2}" y="50" text-anchor="middle" '
-            f'font-family="sans-serif" font-size="12">dy={car_y:+.1f}m</text>'
+            f'font-family="sans-serif" font-size="12">dy={1000 * car_y:+.0f}mm</text>'
         )
     for row, car_yaw in enumerate(CAR_YAW_VALUES):
         y = top + row * cell_height
@@ -164,23 +189,52 @@ def main():
     )
     parser.add_argument("--latency-steps", type=int, default=0)
     parser.add_argument("--noise-std", type=float, default=0.0)
-    parser.add_argument("--box-mass-scale", type=float, default=1.0)
-    parser.add_argument("--friction-scale", type=float, default=1.0)
-    parser.add_argument("--box-floor-friction", type=float, default=0.35)
-    parser.add_argument("--max-box-speed", type=float, default=0.5)
-    parser.add_argument("--car-speed-limit", type=float, default=1.0)
-    parser.add_argument("--car-speed-penalty-per-second", type=float, default=5.0)
-    parser.add_argument("--lost-bumper-contact-penalty", type=float, default=3.0)
-    parser.add_argument("--target-overshoot-penalty", type=float, default=2.0)
-    parser.add_argument("--lidar-num-rays", type=int, default=32)
-    parser.add_argument("--lidar-max-range", type=float, default=4.0)
-    parser.add_argument("--lidar-noise-std", type=float, default=0.01)
-    parser.add_argument("--target-x", type=float, default=3.0)
-    parser.add_argument("--target-y", type=float, default=0.0)
-    parser.add_argument("--success-radius", type=float, default=0.45)
-    parser.add_argument("--success-hold-steps", type=int, default=5)
-    parser.add_argument("--max-steps", type=int, default=700)
-    parser.add_argument("--frame-skip", type=int, default=5)
+    parser.add_argument("--box-mass-scale", type=float, default=DEFAULTS.box_mass_scale)
+    parser.add_argument("--friction-scale", type=float, default=DEFAULTS.friction_scale)
+    parser.add_argument("--box-floor-friction", type=float, default=DEFAULTS.box_floor_friction)
+    parser.add_argument("--max-box-speed", type=float, default=DEFAULTS.max_box_speed)
+    parser.add_argument("--car-speed-limit", type=float, default=DEFAULTS.car_speed_limit)
+    parser.add_argument("--car-speed-penalty-per-second", type=float, default=DEFAULTS.car_speed_penalty_per_second)
+    parser.add_argument(
+        "--hide-time-left",
+        action="store_true",
+        help="For models trained with --hide-time-left: hold the time-left feature at 0.",
+    )
+    parser.add_argument(
+        "--throttle-limit",
+        type=float,
+        default=DEFAULTS.throttle_limit,
+        help="For models trained with --throttle-limit: clip the throttle to the same value.",
+    )
+    parser.add_argument("--target-overshoot-penalty", type=float, default=DEFAULTS.target_overshoot_penalty)
+    parser.add_argument("--uncontrolled-box-penalty", type=float, default=DEFAULTS.uncontrolled_box_penalty)
+    parser.add_argument("--success-max-box-speed", type=float, default=DEFAULTS.success_max_box_speed)
+    parser.add_argument("--lidar-num-rays", type=int, default=DEFAULTS.lidar_num_rays)
+    parser.add_argument("--lidar-max-range", type=float, default=DEFAULTS.lidar_max_range)
+    parser.add_argument("--lidar-noise-std", type=float, default=DEFAULTS.lidar_noise_std)
+    parser.add_argument(
+        "--camera",
+        action="store_true",
+        help="Add the car's forward RGB camera to the observation.",
+    )
+    parser.add_argument("--camera-width", type=int, default=DEFAULTS.camera_width)
+    parser.add_argument("--camera-height", type=int, default=DEFAULTS.camera_height)
+    parser.add_argument("--box-progress-reward-scale", type=float, default=DEFAULTS.box_progress_reward_scale)
+    parser.add_argument("--target-x", type=float, default=DEFAULTS.target_x)
+    parser.add_argument("--target-y", type=float, default=DEFAULTS.target_y)
+    parser.add_argument("--success-radius", type=float, default=DEFAULTS.success_radius)
+    parser.add_argument("--success-hold-steps", type=int, default=DEFAULTS.success_hold_steps)
+    parser.add_argument("--max-steps", type=int, default=DEFAULTS.max_steps)
+    parser.add_argument("--frame-skip", type=int, default=DEFAULTS.frame_skip)
+    parser.add_argument(
+        "--random-starts",
+        type=int,
+        default=0,
+        help=(
+            "Evaluate on this many random starts from the training range (the "
+            "same starts for every model) instead of the fixed 20-start grid."
+        ),
+    )
     parser.add_argument("--tuning-runs", type=int, required=True)
     parser.add_argument("--tuning-timesteps", type=int, required=True)
     parser.add_argument(
@@ -199,6 +253,8 @@ def main():
         parser.error("Seeds must be between 0 and 2^32 - 1.")
     if args.tuning_runs <= 0 or args.tuning_timesteps <= 0:
         parser.error("--tuning-runs and --tuning-timesteps must be positive.")
+    if args.random_starts < 0:
+        parser.error("--random-starts must be non-negative.")
     if args.latency_steps < 0 or args.noise_std < 0:
         parser.error("Latency and noise settings must be non-negative.")
     if not np.isfinite(args.noise_std):
@@ -236,16 +292,25 @@ def main():
             box_floor_friction=args.box_floor_friction,
             car_speed_limit=args.car_speed_limit,
             car_speed_penalty_per_second=args.car_speed_penalty_per_second,
-            lost_bumper_contact_penalty=args.lost_bumper_contact_penalty,
             target_overshoot_penalty=args.target_overshoot_penalty,
+            uncontrolled_box_penalty=args.uncontrolled_box_penalty,
+            success_max_box_speed=args.success_max_box_speed,
             lidar_num_rays=args.lidar_num_rays,
             lidar_max_range=args.lidar_max_range,
             lidar_noise_std=args.lidar_noise_std,
+            camera=args.camera,
+            camera_width=args.camera_width,
+            camera_height=args.camera_height,
+            box_progress_reward_scale=args.box_progress_reward_scale,
+            observe_time_left=not args.hide_time_left,
+            throttle_limit=args.throttle_limit,
         )
     except ValueError as error:
         parser.error(str(error))
-    evaluation_starts = fixed_evaluation_starts(
-        settings.target_x, settings.target_y
+    evaluation_starts = (
+        random_training_starts(settings, args.random_starts)
+        if args.random_starts
+        else fixed_evaluation_starts(settings.target_x, settings.target_y)
     )
     seed_reports = [
         evaluate_model(
@@ -269,7 +334,9 @@ def main():
         start_rates.append(
             sum(item["success"] for item in episodes) / len(episodes)
         )
-    success_rate_grid = [
+    # The heat map lays the fixed grid out by car yaw and offset; random
+    # starts have no grid.
+    success_rate_grid = None if args.random_starts else [
         start_rates[row * len(CAR_Y_VALUES) : (row + 1) * len(CAR_Y_VALUES)]
         for row in range(len(CAR_YAW_VALUES))
     ]
@@ -291,11 +358,18 @@ def main():
             "car_speed_penalty_per_second": (
                 args.car_speed_penalty_per_second
             ),
-            "lost_bumper_contact_penalty": args.lost_bumper_contact_penalty,
             "target_overshoot_penalty": args.target_overshoot_penalty,
+            "hide_time_left": args.hide_time_left,
+            "throttle_limit": args.throttle_limit,
+            "uncontrolled_box_penalty": args.uncontrolled_box_penalty,
+            "success_max_box_speed": args.success_max_box_speed,
             "lidar_num_rays": args.lidar_num_rays,
             "lidar_max_range": args.lidar_max_range,
             "lidar_noise_std": args.lidar_noise_std,
+            "camera": args.camera,
+            "camera_width": args.camera_width,
+            "camera_height": args.camera_height,
+            "box_progress_reward_scale": settings.box_progress_reward_scale,
             "stage": settings.stage,
             "target": [settings.target_x, settings.target_y],
             "success_radius": settings.success_radius,
@@ -310,6 +384,12 @@ def main():
             "must_match_for_all_variants": True,
         },
         "evaluation": {
+            "start_set": (
+                "random_training_range" if args.random_starts else "fixed_grid"
+            ),
+            "random_start_seed_base": (
+                RANDOM_START_SEED_BASE if args.random_starts else None
+            ),
             "start_count": len(evaluation_starts),
             "identical_fixed_starts_for_every_seed_and_variant": True,
             "deterministic_policy": True,
@@ -336,7 +416,7 @@ def main():
         ],
         "failures": [item for item in all_episodes if not item["success"]],
         "episode_results": all_episodes,
-        "heatmap": {
+        "heatmap": None if success_rate_grid is None else {
             "columns_car_y_offset_m": list(CAR_Y_VALUES),
             "rows_car_yaw_rad": list(CAR_YAW_VALUES),
             "success_rate": success_rate_grid,
@@ -363,12 +443,13 @@ def main():
             row["start_pose"] = json.dumps(row["start_pose"], sort_keys=True)
             writer.writerow(row)
 
-    heatmap_path = args.output.with_suffix(".svg")
-    heatmap_path.write_text(_heatmap_svg(success_rate_grid), encoding="utf-8")
     print(json.dumps(report["summary_across_seeds"], indent=2))
     print(f"Full results, including failures -> {args.output}")
     print(f"Episode table -> {csv_path}")
-    print(f"Start-pose heat map -> {heatmap_path}")
+    if success_rate_grid is not None:
+        heatmap_path = args.output.with_suffix(".svg")
+        heatmap_path.write_text(_heatmap_svg(success_rate_grid), encoding="utf-8")
+        print(f"Start-pose heat map -> {heatmap_path}")
 
 
 if __name__ == "__main__":
