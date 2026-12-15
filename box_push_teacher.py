@@ -66,20 +66,27 @@ def _steer(delta):
     return float(np.clip(delta / STEER_LIMIT, -1.0, 1.0))
 
 
-def bumper_gap(car, car_yaw, box, box_yaw):
+def bumper_gap(car, car_yaw, box, box_yaw,
+               front_extent=BUMPER_FRONT_EXTENT, half_width=BUMPER_HALF_WIDTH):
     """Shortest distance (m) from the bumper's front edge to the box; 0 if touching.
 
     The centre-to-centre distance misjudges contact when the car meets the
     box at an angle (its corner touches first), so the teacher measures the
     gap between the two outlines: points along the bumper's front edge
     against the box square, and the box corners against the bumper edge.
+    The defaults are the car's bumper; the mecanum teacher passes its own.
     """
     forward = _unit(car_yaw)
     left = _unit(car_yaw + np.pi / 2)
+    points = (
+        _BUMPER_POINTS
+        if half_width == BUMPER_HALF_WIDTH
+        else np.linspace(-half_width, half_width, 27)
+    )
     edge = (
         car[None, :]
-        + BUMPER_FRONT_EXTENT * forward[None, :]
-        + _BUMPER_POINTS[:, None] * left[None, :]
+        + front_extent * forward[None, :]
+        + points[:, None] * left[None, :]
     )
     cos_b, sin_b = np.cos(box_yaw), np.sin(box_yaw)
     relative = edge - box[None, :]
@@ -96,9 +103,9 @@ def bumper_gap(car, car_yaw, box, box_yaw):
     corner_relative = corners - car[None, :]
     # Along the car: ahead of the bumper's front edge (positive), within its
     # 6 mm depth (0), or behind it.
-    ahead = corner_relative @ forward - BUMPER_FRONT_EXTENT
+    ahead = corner_relative @ forward - front_extent
     ahead = np.where(ahead > 0.0, ahead, np.maximum(-(ahead + 0.006), 0.0))
-    side = np.maximum(np.abs(corner_relative @ left) - BUMPER_HALF_WIDTH, 0.0)
+    side = np.maximum(np.abs(corner_relative @ left) - half_width, 0.0)
     corner_gap = float(np.min(np.hypot(ahead, side)))
     return min(edge_gap, corner_gap)
 

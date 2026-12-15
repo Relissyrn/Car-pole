@@ -101,6 +101,130 @@ Episodes start with the car's front, including the front wheels, 1 mm into the
 box's rear face, allowing for both yaws, so the car can push from rest without
 a launch impulse at reset.
 
+### Real robot: mecanum kit (2026-12-15)
+
+The robot for the real test is not the steered car above but an SNC380
+mecanum chassis kit (single layer): an aluminium plate with four TT gear
+motors (1:48) and four mecanum wheels. The listing gives 430 g, about
+203 x 155 x 63 mm and 3-9 V; it includes no controller, motor driver, battery
+or sensors. `BoxPushSettings(vehicle="mecanum")` (`--vehicle mecanum` in
+`teach_box_push.py` and `evaluate_box_push.py`) switches to it. The model is
+`box_push_mecanum.xml`, and every task setting, the 42 inputs and the success
+rule stay as they are. The car remains the default, and its results replay
+bit for bit.
+
+The dimensions are estimates until the assembled robot is measured: 60 mm
+wheels; wheel centres 63 mm ahead of and behind the centre and 64.5 mm to
+each side; 0.70 kg in all (the kit plus about 270 g of battery, driver,
+controller and lidar). A flat 150 mm bumper on brackets has its face 110 mm
+ahead of the centre, 12-55 mm above the floor. The lidar scans 84.5 mm above
+the floor, as on the car, and reads the box 0.109 m ahead while pushing. The
+constants sit at the top of `box_push.py` (`MECANUM_GEOMETRY` and the
+`MECANUM_*` values) and in the XML, whose header lists them.
+
+The chassis slides on the floor on three joints (x, y and heading), and the
+wheels are not simulated as bodies. Every 2 ms physics step, each wheel's
+motor gives `torque = stall * (gain * command - speed / no_load_speed) -
+friction`. A full command is taken as 6 V: 200 RPM with no load and
+0.8 kg cm at stall (Adafruit's data for the TT motor). Gearbox and roller
+friction is an estimated 15% of stall, so a wheel hardly turns below a 0.15
+command. The force on the floor is the torque over the wheel radius, capped
+by the roller's grip: 0.6 times the wheel's share of the weight, divided by
+sqrt(2), because a mecanum wheel pushes only along its floor roller's 45 degree
+axis. The joints' armature stands in for the motors' reflected rotor inertia.
+With no load the robot reaches 0.53 m/s at a full forward command, 63% of
+it within 0.14 s, and 0.22 m/s at 0.5. Sideways moves are as fast as forward ones, and it
+turns on the spot at up to 4.9 rad/s. The box starts to slide at a forward
+command of about 0.3. The bumper-box friction is 0.5 (`bumper_friction`),
+where the car's is MuJoCo's default of 1.5: a smooth bumper lets the robot
+slide along the box face. The robot's other parts never touch the floor.
+
+The actions are three values in `[-1, 1]`: forward, sideways (positive =
+left) and turn (positive = anticlockwise). `mecanum_wheel_commands` mixes
+them into the four wheel commands (front left, front right, rear left, rear
+right): `forward + side * sideways + turn_sign * turn`, with `side = (-1, 1,
+1, -1)` and `turn_sign = (-1, 1, -1, 1)`. When any wheel would exceed 1, all
+four are scaled down together, so the robot keeps its direction at a lower
+speed. The real controller must use the same mixer, with command 1 = full
+motor voltage. Its wheels must be mounted in the standard pattern: a pure
+sideways command moves the robot left without turning; otherwise swap the
+wheels diagonally.
+
+Settings for what the real robot may differ in, all off by default:
+
+- `motor_voltage_scale` multiplies every motor's gain (battery voltage over
+  6 V). `motor_spread` draws each motor's gain within that fraction of it,
+  and `motor_friction_spread` its friction within that fraction of
+  `MECANUM_FRICTION_TORQUE * motor_friction_scale`, once per episode from
+  their own random stream: the starts and the lidar noise do not change.
+- `lidar_scan_rate_hz` makes the lidar spin (a 10 Hz LD06 or LD19 is the
+  intended sensor). Each ray then keeps its last reading until the head
+  passes it, from a random phase each episode; `lidar_clockwise` reverses
+  the spin.
+- `pose_noise_std` (x and y, m), `heading_noise_std` (rad), `speed_noise_std`
+  (forward and sideways, m/s) and `turn_rate_noise_std` (rad/s) add Gaussian
+  noise to the robot's own inputs at every step, from another stream. On the
+  robot they come from a tracking camera and a gyro, not from the wheels.
+
+With encoder motors (`wheel_control="speed"`, `--wheel-control speed`) the
+actions are speeds instead of voltages: a full command asks for 0.4 m/s
+forward or sideways, or 3.1 rad/s of turn (`MECANUM_SPEED_COMMAND_MAX`),
+mixed into four wheel set points as above. The robot's controller then holds
+each wheel at its set point, and the simulator runs the same loop every 2 ms
+physics step:
+
+1. Move the wheel's set point toward the one asked for, by at most 2 m/s^2
+   at the rim (`MECANUM_SPEED_RAMP`), which keeps the wheel within its grip.
+2. Read the encoder: 576 counts per wheel revolution
+   (`encoder_counts_per_rev`), as a 1:48 TT motor's hall encoder gives
+   counting every edge of both channels. Estimate the wheel's speed from the
+   counts over the last 20 ms.
+3. Set the motor command to `set / no_load_speed + 0.1 * sign(set) +
+   0.0025 * change of set per second + 0.05 * error + 0.7 * integral of
+   error`, speeds in rad/s at the wheel, clipped to [-1, 1]. The integral
+   stops growing while the command is clipped.
+
+A step reaches 90% in 0.04-0.07 s, with at most 1.4% overshoot driving
+straight, 11% turning and 6% pushing the box. The robot holds the set speed
+exactly with the motors' friction doubled, the battery at 80% or the motors
+30% apart, and creeps at 0.02 m/s where the plain motors stand still. The
+real controller must run the same loop with the same numbers (the
+`MECANUM_SPEED_*` constants in `box_push.py`). The wheels are taken not to
+slip, so the encoders read the speed the chassis motion implies.
+
+`box_push_mecanum_teacher.py` is the scripted teacher for this robot. Like
+the car's teacher it reads the true state and has no memory. It pushes while
+the bumper touches the box squarely and near its centre: forward, turning
+toward the target and sliding sideways toward the box's centre. Otherwise it
+lines up on the push line through the box centre, square to the face nearest
+the aim direction. While more than 1.5 cm off that line or 0.125 rad askew it
+holds back from the box (up to 3 cm), backing off first if it was touching.
+It plans speeds in the robot's frame. For encoder motors those speeds are
+its actions; for plain motors it adds feedback on the measured speeds. It
+stops once the box fits the zone with a margin. It solves 1,000 of
+1,000 new random starts (median 3.3 s) and all 20 fixed starts (median
+3.6 s), and 999-1,000 of 1,000 with motor spread, doubled motor friction, a weak battery, bumper
+friction from 0.35 to 1.0, or a heavier box on a slipperier floor. With encoder
+motors it solves 1,000 of 1,000 in a median 2.6 s, and 999-1,000 with
+doubled motor friction, a weak battery or motors 30% apart.
+
+Evaluating a mecanum model uses the fixed starts placed for its bumper
+(`fixed_evaluation_starts(..., GEOMETRIES["mecanum"])`); `evaluate_student.py`
+and `watch_box_push.py` detect the robot from the model's three actions, and
+their `--as-taught` option runs a student in the settings it was taught with.
+Five students taught with the motor and sensor variation above
+(`docs/EXPERIMENTS.md`, "Mecanum robot students") solve 5,598 of 5,600 test starts in those settings.
+They keep 100% up to 50 ms of control delay and 98.7-100% under the other
+changes tested. Five more, taught for encoder motors (`--wheel-control speed`,
+`models/box_push_mecanum_encoder_student_seed_N.zip`), also solve 5,598 of
+5,600, in a median 2.8 s against 3.6 s, and 99.95-100% under every change
+tested, including up to 100 ms of delay, doubled motor friction, a battery at
+80-140% of 6 V and encoders with 20-144 counts per wheel turn. Their misses
+are an early stop with a box corner 2-3 mm out of the zone (seed 13) and, with
+a 100 ms delay, small forward commands that the encoder motors follow and the
+plain motors' dead zone would ignore (seed 12). `evaluate_mecanum_students.sh
+box_push_mecanum_encoder_student` reruns their checks.
+
 ## Curriculum and settings
 
 `BoxPushSettings` centralizes target location and square-zone half-width,

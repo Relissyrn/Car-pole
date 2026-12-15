@@ -1,12 +1,13 @@
 import argparse
 import time
+from dataclasses import replace
 from pathlib import Path
 
 import mujoco.viewer
 from stable_baselines3 import PPO
 
-from box_push import BoxPushSettings, make_environment
-from evaluate_box_push import fixed_evaluation_starts
+from box_push import GEOMETRIES, BoxPushSettings, make_environment
+from evaluate_box_push import fixed_evaluation_starts, settings_overrides, taught_settings
 
 
 DEFAULT_MODEL = (
@@ -215,6 +216,21 @@ def main():
         type=Path,
         help="Save the episode to this .mp4 file instead of opening the viewer.",
     )
+    parser.add_argument(
+        "--as-taught",
+        action="store_true",
+        help=(
+            "Run in the settings a student was taught with (its _config.json), "
+            "e.g. the mecanum students' 0.6 m lidar and randomized motors; the "
+            "other environment flags are then ignored."
+        ),
+    )
+    parser.add_argument(
+        "--set",
+        action="append",
+        metavar="FIELD=VALUE",
+        help="Another BoxPushSettings field (repeatable; JSON values), as in evaluation.",
+    )
     parser.add_argument("--video-width", type=int, default=1280)
     parser.add_argument("--video-height", type=int, default=720)
     args = parser.parse_args()
@@ -232,30 +248,38 @@ def main():
         parser.error("--latency-steps and --action-history must be non-negative.")
     if not 0 <= args.seed <= 2**32 - 1:
         parser.error("--seed must be between 0 and 2^32 - 1.")
+    policy = PPO.load(str(args.model), device="cpu")
+    # Three commands: a mecanum robot's student (teach_box_push.py --vehicle
+    # mecanum); two: the car's.
+    vehicle = "mecanum" if policy.action_space.shape == (3,) else "car"
     starts = fixed_evaluation_starts(
-        BoxPushSettings().target_x, BoxPushSettings().target_y
+        BoxPushSettings().target_x, BoxPushSettings().target_y, GEOMETRIES[vehicle]
     )
     if not 0 <= args.start_id < len(starts):
         parser.error(f"--start-id must be between 0 and {len(starts) - 1}.")
 
     try:
-        settings = BoxPushSettings(
-            stage="randomized",
-            camera=args.camera,
-            camera_width=args.camera_width,
-            camera_height=args.camera_height,
-            observe_time_left=not args.hide_time_left,
-            throttle_limit=args.throttle_limit,
-            privileged_critic_inputs=args.privileged_critic,
-        )
-    except ValueError as error:
+        if args.as_taught:
+            settings = replace(taught_settings(args.model), **settings_overrides(args.set))
+        else:
+            settings = BoxPushSettings(
+                stage="randomized",
+                camera=args.camera,
+                camera_width=args.camera_width,
+                camera_height=args.camera_height,
+                observe_time_left=not args.hide_time_left,
+                throttle_limit=args.throttle_limit,
+                privileged_critic_inputs=args.privileged_critic,
+                vehicle=vehicle,
+                **settings_overrides(args.set),
+            )
+    except (OSError, KeyError, TypeError, ValueError) as error:
         parser.error(str(error))
     env = make_environment(
         settings,
         latency_steps=args.latency_steps,
         action_history_steps=args.action_history,
     )
-    policy = PPO.load(str(args.model), device="cpu")
     observation, _ = env.reset(
         seed=args.seed,
         options={"start_pose": starts[args.start_id]},

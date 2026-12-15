@@ -523,6 +523,177 @@ def check_teacher():
     env.close()
 
 
+def check_mecanum():
+    """The mecanum robot: mixer, drive speeds, dead zone, start contact,
+    hardware and sensor options, and its teacher."""
+    from box_push import (
+        MECANUM_GEOMETRY,
+        MECANUM_TOP_SPEED,
+        MECANUM_TOP_TURN_RATE,
+        mecanum_wheel_commands,
+    )
+    from box_push_mecanum_teacher import teacher_mode_and_action
+    from evaluate_box_push import fixed_evaluation_starts
+
+    expected = {
+        (1.0, 0.0, 0.0): (1.0, 1.0, 1.0, 1.0),
+        (0.0, 1.0, 0.0): (-1.0, 1.0, 1.0, -1.0),
+        (0.0, 0.0, 1.0): (-1.0, 1.0, -1.0, 1.0),
+        (1.0, 1.0, 0.0): (0.0, 1.0, 1.0, 0.0),
+        (0.3, 0.0, 0.1): (0.2, 0.4, 0.2, 0.4),
+    }
+    for action, wheels in expected.items():
+        if not np.allclose(mecanum_wheel_commands(action), wheels):
+            raise RuntimeError(
+                f"Mixer {action} gave {mecanum_wheel_commands(action)}, expected {wheels}."
+            )
+
+    plain = dict(vehicle="mecanum", observe_time_left=False, lidar_noise_std=0.0)
+    far = {"car_x": 0.0, "car_y": 0.0, "car_yaw": 0.0, "box_x": 3.0, "box_y": 0.0, "box_yaw": 0.0}
+
+    def drive(action, steps, **settings):
+        env = make_environment(BoxPushSettings(**{**plain, **settings}))
+        observation, _ = env.reset(seed=4, options={"start_pose": far})
+        for _ in range(steps):
+            observation, *_ = env.step(np.asarray(action, dtype=np.float32))
+        env.close()
+        return observation
+
+    env = make_environment(BoxPushSettings(**plain))
+    if env.action_space.shape != (3,) or env.observation_space.shape != (42,):
+        raise RuntimeError("The mecanum robot needs 3 actions and 42 inputs.")
+    if env.unwrapped.model.nv != 9:
+        raise RuntimeError("The mecanum chassis should move on x, y and yaw only.")
+    env.close()
+    # Steady speeds on a free floor: (command - 0.15 friction) x top speed.
+    for action, index, scale in (
+        ((0.5, 0.0, 0.0), 4, MECANUM_TOP_SPEED),
+        ((-0.5, 0.0, 0.0), 4, MECANUM_TOP_SPEED),
+        ((0.0, 0.5, 0.0), 5, MECANUM_TOP_SPEED),
+        ((0.0, 0.0, 0.3), 6, MECANUM_TOP_TURN_RATE),
+    ):
+        observation = drive(action, 150)
+        value = observation[index]
+        wanted = np.sign(sum(action)) * (abs(sum(action)) - 0.15) * scale
+        if not np.isclose(value, wanted, rtol=0.03):
+            raise RuntimeError(f"Command {action} gave speed {value:.4f}, expected {wanted:.4f}.")
+        others = [observation[i] for i in (4, 5, 6) if i != index]
+        if max(abs(v) for v in others) > 1e-6:
+            raise RuntimeError(f"Command {action} moved the robot on other axes: {others}.")
+    if abs(drive((0.1, 0.0, 0.0), 100)[4]) > 0.01:
+        raise RuntimeError("A command below the motors' friction should barely move the robot.")
+    # Uneven motors make a straight command drift.
+    if abs(drive((0.5, 0.0, 0.0), 150, motor_spread=0.15)[6]) < 1e-3:
+        raise RuntimeError("Motor spread should make a straight command turn.")
+
+    contact = make_environment(BoxPushSettings(vehicle="mecanum", stage="easy"))
+    observation, info = contact.reset(seed=0)
+    if not info["bumper_contact"]:
+        raise RuntimeError("The mecanum robot should start touching the box.")
+    if not np.isclose(observation[7 + 16], MECANUM_GEOMETRY.bumper_front_extent, atol=0.01):
+        raise RuntimeError(f"Straight-ahead lidar ray reads {observation[23]:.3f} at contact.")
+    contact.close()
+
+    # Hardware and sensor options leave the start and the lidar noise alone.
+    base = make_environment(BoxPushSettings(vehicle="mecanum"))
+    varied = make_environment(
+        BoxPushSettings(vehicle="mecanum", motor_spread=0.15, pose_noise_std=0.003,
+                        speed_noise_std=0.03)
+    )
+    first, base_info = base.reset(seed=11)
+    second, varied_info = varied.reset(seed=11)
+    if base_info["start_pose"] != varied_info["start_pose"]:
+        raise RuntimeError("Hardware options changed the start.")
+    if not np.array_equal(first[7:], second[7:]) or np.array_equal(first[:7], second[:7]):
+        raise RuntimeError("Pose noise should change only the robot's own inputs.")
+    base.close()
+    varied.close()
+    # A 10 Hz lidar renews 3 or 4 of 32 rays per 10 ms step, every ray once
+    # per turn (0.1 s), and a ray not due keeps its reading.
+    spinning = make_environment(BoxPushSettings(vehicle="mecanum", lidar_scan_rate_hz=10.0))
+    spinning.reset(seed=2)
+    inner = spinning.unwrapped
+    renewed = np.zeros(32, dtype=int)
+    for _ in range(10):
+        due = inner._lidar_rays_due()
+        if not 3 <= len(due) <= 4:
+            raise RuntimeError(f"A 10 Hz lidar renewed {len(due)} rays in one step.")
+        renewed[due] += 1
+    if not np.all(renewed == 1):
+        raise RuntimeError(f"A 10 Hz lidar renewed rays {renewed} times in one turn.")
+    previous, _ = spinning.reset(seed=2)
+    held = np.ones(32, dtype=bool)
+    for _ in range(5):
+        before = inner._lidar_head
+        observation, *_ = spinning.step(np.ones(3, dtype=np.float32))
+        passed = np.arange(int(np.floor(before * 32)) + 1, int(np.floor(inner._lidar_head * 32)) + 1)
+        held[passed % 32] = False
+        if not np.array_equal(observation[7:39][held], previous[7:39][held]):
+            raise RuntimeError("A lidar ray changed before the head passed it.")
+    spinning.close()
+
+    # Encoder motors hold the speed asked for, whatever the motors' friction,
+    # battery or spread, and move at commands far below the dead zone.
+    from box_push import MECANUM_SPEED_COMMAND_MAX, MECANUM_TURN_ARM
+
+    for action, index, wanted, settings in (
+        ((0.375, 0.0, 0.0), 4, 0.15, {}),
+        ((0.375, 0.0, 0.0), 4, 0.15, {"motor_friction_scale": 2.0}),
+        ((0.375, 0.0, 0.0), 4, 0.15, {"motor_voltage_scale": 0.8}),
+        ((0.375, 0.0, 0.0), 4, 0.15, {"motor_spread": 0.3, "motor_friction_spread": 0.3}),
+        ((0.05, 0.0, 0.0), 4, 0.02, {}),
+        ((0.0, -0.375, 0.0), 5, -0.15, {}),
+        ((0.0, 0.0, 0.2), 6, 0.2 * MECANUM_SPEED_COMMAND_MAX / MECANUM_TURN_ARM, {}),
+    ):
+        observation = drive(action, 150, wheel_control="speed", **settings)
+        # At 0.02 m/s about one encoder count falls in each 20 ms window, so
+        # the speed dithers by a few tenths of a mm/s.
+        if not np.isclose(observation[index], wanted, rtol=0.01, atol=0.0005):
+            raise RuntimeError(
+                f"Encoder motors at {action} with {settings} moved at "
+                f"{observation[index]:.4f}, expected {wanted:.4f}."
+            )
+    try:
+        BoxPushSettings(wheel_control="speed")
+    except ValueError:
+        pass
+    else:
+        raise RuntimeError("The car accepted encoder speed control.")
+
+    teacher_env = make_environment(BoxPushSettings(vehicle="mecanum", observe_time_left=False))
+    target = teacher_env.unwrapped.target
+    teacher_env.reset(
+        seed=0,
+        options={"start_pose": fixed_evaluation_starts(target[0], 0.0, MECANUM_GEOMETRY)[0]},
+    )
+    while True:
+        mode, action = teacher_mode_and_action(teacher_env)
+        if action.shape != (3,):
+            raise RuntimeError("The mecanum teacher must give three commands.")
+        *_, terminated, truncated, info = teacher_env.step(action)
+        if terminated or truncated:
+            break
+    if not info["success"]:
+        raise RuntimeError("The mecanum teacher did not solve evaluation start 0.")
+    teacher_env.close()
+    teacher_env = make_environment(
+        BoxPushSettings(vehicle="mecanum", observe_time_left=False, wheel_control="speed")
+    )
+    teacher_env.reset(
+        seed=0,
+        options={"start_pose": fixed_evaluation_starts(target[0], 0.0, MECANUM_GEOMETRY)[0]},
+    )
+    while True:
+        *_, terminated, truncated, info = teacher_env.step(
+            teacher_mode_and_action(teacher_env)[1]
+        )
+        if terminated or truncated:
+            break
+    if not info["success"]:
+        raise RuntimeError("The mecanum teacher did not solve start 0 with encoder motors.")
+    teacher_env.close()
+
+
 def main():
     check_reward_penalties()
     check_camera()
@@ -531,6 +702,7 @@ def main():
     check_privileged_inputs()
     check_privileged_critic_policy()
     check_teacher()
+    check_mecanum()
     settings = BoxPushSettings(stage="easy")
     model = build_model(settings)
     if model.nu != 6:
@@ -758,8 +930,8 @@ def main():
     composed.step(np.zeros(2, dtype=np.float32))
     composed.close()
     print(
-        "Box-pushing LiDAR, camera, physics, fixed-start, noise, and latency "
-        "checks passed."
+        "Box-pushing LiDAR, camera, physics, fixed-start, noise, latency and "
+        "mecanum robot checks passed."
     )
 
 

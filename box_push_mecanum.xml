@@ -1,0 +1,114 @@
+<mujoco model="mecanum_box_push">
+  <!-- The real robot: SNC380 mecanum chassis kit, single layer (AliExpress item
+       1005002904454989). The listing gives 430 g bare, about 203 x 155 x 63 mm,
+       3-9 V and TT motors with 48:1 gears. Everything else here is an estimate
+       until the assembled robot is measured: 60 mm wheels 25 mm wide, wheel
+       centres 126 mm apart front to rear and 129 mm side to side, a flat
+       150 mm bumper 110 mm ahead of the centre, a lidar scanning 84.5 mm above
+       the floor, and 0.70 kg with battery, boards and lidar. Change these
+       here and in box_push.py (MECANUM_* constants) together.
+
+       The chassis slides and turns on the floor (x, y, yaw joints; it does not
+       pitch or roll). The wheels are not simulated as rolling bodies:
+       box_push.py turns each wheel's motor command into a force along its
+       contact roller's axis from a TT motor model, and applies the four forces
+       to these joints every physics step. The armature on the joints is the
+       motors' rotor inertia seen through the gears (an estimate,
+       1e-4 kg m^2 per wheel at the wheel shaft): 4 x 1e-4 / r^2 on x and y and
+       that times (lx + ly)^2 on yaw.
+
+       Contact groups: the floor and the box collide (bit 1); the chassis
+       geoms collide only with the box (bit 2), so nothing of the robot
+       touches the floor. The origin is the chassis centre at axle height. -->
+  <compiler angle="radian" autolimits="true"/>
+  <option timestep="0.002" gravity="0 0 -9.81"/>
+
+  <!-- Contacts as in box_push.xml, so the box slides on the floor the same
+       way. The robot's geoms grip the box with friction 0.5 (an estimate for
+       a plastic or aluminium bumper on cardboard; box_push.py sets it from
+       BoxPushSettings.bumper_friction). MuJoCo uses the larger of the two
+       geoms' values. -->
+  <default>
+    <geom condim="6" friction="1.5 0.002 0.0002" solref="0.005 1"/>
+    <default class="robot">
+      <geom contype="2" conaffinity="2" mass="0" friction="0.5 0.002 0.0002"/>
+    </default>
+    <default class="visual">
+      <geom contype="0" conaffinity="0" mass="0" group="1"/>
+    </default>
+    <default class="wheel">
+      <geom type="cylinder" size="0.030 0.0125" quat="0.7071068 0.7071068 0 0"
+            contype="2" conaffinity="2" mass="0" friction="0.5 0.002 0.0002"
+            rgba="0.95 0.78 0.1 1"/>
+    </default>
+  </default>
+
+  <visual>
+    <global offwidth="640" offheight="480"/>
+  </visual>
+
+  <worldbody>
+    <geom name="ground" type="plane" size="0 0 0.05" contype="1" conaffinity="1"
+          friction="0.35 0.002 0.0002" rgba="0.28 0.32 0.36 1"/>
+    <geom name="target_zone" type="box" pos="0.66 0 0.002"
+          size="0.15 0.15 0.002" rgba="0.1 0.8 0.15 0.45"
+          contype="0" conaffinity="0"/>
+    <light name="overhead" pos="0 0 1.5" dir="0 0 -1" diffuse="0.8 0.8 0.8"/>
+
+    <body name="chassis" pos="0 0 0.030">
+      <joint name="car_x" type="slide" axis="1 0 0" armature="0.444"/>
+      <joint name="car_y" type="slide" axis="0 1 0" armature="0.444"/>
+      <joint name="car_yaw" type="hinge" axis="0 0 1" armature="0.00722"/>
+      <!-- 0.70 kg with battery, boards and lidar (estimate; weigh it). -->
+      <inertial pos="0 0 0.008" mass="0.70" diaginertia="0.0016 0.0026 0.0035"/>
+      <!-- Aluminium plate on top of the motors, 43-45 mm above the floor:
+           203 mm long; 100 mm wide between the wheels, full width ahead of
+           and behind them. -->
+      <geom name="plate_middle" class="robot" type="box" pos="0 0 0.014"
+            size="0.1015 0.050 0.001" rgba="0.78 0.8 0.82 1"/>
+      <geom name="plate_front" class="robot" type="box" pos="0.0972 0 0.014"
+            size="0.0043 0.0775 0.001" rgba="0.78 0.8 0.82 1"/>
+      <geom name="plate_rear" class="robot" type="box" pos="-0.0972 0 0.014"
+            size="0.0043 0.0775 0.001" rgba="0.78 0.8 0.82 1"/>
+      <!-- Flat bumper on brackets ahead of the plate: front face 110 mm ahead
+           of the centre, 150 mm wide (as wide as the box), 12-55 mm above the
+           floor. The front wheels reach 93 mm, so only the bumper meets the box
+           head-on. -->
+      <geom name="front_bumper" class="robot" type="box" pos="0.107 0 0.0035"
+            size="0.003 0.075 0.0215" rgba="0.25 0.25 0.28 1"/>
+      <!-- Wheels: 60 mm, 25 mm wide; centres at x = +/-63 mm, y = +/-64.5 mm.
+           They collide with the box (a side swipe), never with the floor. -->
+      <geom name="wheel_front_left" class="wheel" pos="0.063 0.0645 0"/>
+      <geom name="wheel_front_right" class="wheel" pos="0.063 -0.0645 0"/>
+      <geom name="wheel_rear_left" class="wheel" pos="-0.063 0.0645 0"/>
+      <geom name="wheel_rear_right" class="wheel" pos="-0.063 -0.0645 0"/>
+      <!-- Visual only: TT motors under the plate, the battery and boards on
+           it, and the lidar on a mast. Its scan plane is 84.5 mm above the
+           floor (54.5 mm above the origin), above the wheels and the boards
+           and below the box's 100 mm top. -->
+      <geom name="motor_front_left" class="visual" type="box" pos="0.03 0.035 0"
+            size="0.035 0.0094 0.01125" rgba="0.95 0.85 0.2 1"/>
+      <geom name="motor_front_right" class="visual" type="box" pos="0.03 -0.035 0"
+            size="0.035 0.0094 0.01125" rgba="0.95 0.85 0.2 1"/>
+      <geom name="motor_rear_left" class="visual" type="box" pos="-0.03 0.035 0"
+            size="0.035 0.0094 0.01125" rgba="0.95 0.85 0.2 1"/>
+      <geom name="motor_rear_right" class="visual" type="box" pos="-0.03 -0.035 0"
+            size="0.035 0.0094 0.01125" rgba="0.95 0.85 0.2 1"/>
+      <geom name="electronics" class="visual" type="box" pos="-0.04 0 0.026"
+            size="0.04 0.035 0.011" rgba="0.1 0.45 0.2 1"/>
+      <geom name="lidar_mast" class="visual" type="cylinder" pos="0 0 0.030"
+            size="0.006 0.015" rgba="0.6 0.6 0.6 1"/>
+      <geom name="lidar_puck" class="visual" type="cylinder" pos="0 0 0.0545"
+            size="0.019 0.0095" rgba="0.1 0.1 0.1 1"/>
+      <camera name="front_cam" pos="0.10 0 0.03" fovy="90"
+              xyaxes="0 -1 0 0.2588 0 0.9659"/>
+    </body>
+
+    <body name="box" pos="0.3 0 0.05">
+      <freejoint name="box_root"/>
+      <geom name="push_box" type="box" size="0.075 0.075 0.05" mass="0.3"
+            contype="1" conaffinity="3" friction="0.35 0.002 0.0002"
+            rgba="0.12 0.38 0.92 1"/>
+    </body>
+  </worldbody>
+</mujoco>

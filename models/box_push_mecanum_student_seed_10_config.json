@@ -1,0 +1,402 @@
+{
+  "seed": 10,
+  "method": "DAgger from box_push_mecanum_teacher.py (reward analysis doc, 'Toward 100% with no delay')",
+  "arguments": {
+    "seed": 10,
+    "output": "models\\box_push_mecanum_student_seed_10.zip",
+    "log_dir": "runs\\box_push_mecanum_student",
+    "iterations": 8,
+    "teacher_episodes": 400,
+    "episodes": 240,
+    "collect_noise": 0.05,
+    "stride": 2,
+    "workers": 4,
+    "train_steps": 4000,
+    "batch_size": 1024,
+    "learning_rate": 0.001,
+    "lr_decay": 0.75,
+    "min_learning_rate": 0.0001,
+    "loss": "l1",
+    "throttle_weight": 4.0,
+    "vehicle": "mecanum",
+    "motor_spread": 0.15,
+    "motor_friction_spread": 0.3,
+    "bumper_friction": 0.5,
+    "lidar_scan_rate": 10.0,
+    "lidar_max_range": 0.6,
+    "lidar_noise": 0.01,
+    "pose_noise": 0.003,
+    "heading_noise": 0.02,
+    "speed_noise": 0.03,
+    "turn_rate_noise": 0.05,
+    "action_std": 0.05,
+    "check_episodes": 300,
+    "critic_inputs": false,
+    "torch_threads": 4
+  },
+  "teacher": {
+    "AIM_LATERAL": 0.03,
+    "ANGLE_TOLERANCE": 0.25,
+    "APPROACH_OVERLAP": 0.02,
+    "BOX_HALF_SIZE": 0.075,
+    "BUMPER_FRONT_EXTENT": 0.11,
+    "BUMPER_HALF_WIDTH": 0.075,
+    "CENTRING_GAIN": 2.0,
+    "CONTACT_CENTRE_DISTANCE": 0.185,
+    "CONTACT_GAP": 0.01,
+    "FINAL_PUSH_SPEED": 0.08,
+    "HEADING_GAIN": 2.0,
+    "KEEP_FACE_ANGLE": 1.0471975511965976,
+    "LATERAL_TOLERANCE": 0.03,
+    "MAX_APPROACH_SPEED": 0.25,
+    "MAX_PUSH_COMMAND": 0.8,
+    "MAX_SIDE_SPEED": 0.2,
+    "MAX_TURN_RATE": 1.0,
+    "MECANUM_TOP_SPEED": 0.6283185307179586,
+    "MECANUM_TOP_TURN_RATE": 4.927988476219284,
+    "POSITION_GAIN": 3.0,
+    "PUSH_SPEED": 0.15,
+    "REALIGN_GAP": 0.03,
+    "SPEED_FEEDBACK": 3.0
+  },
+  "policy": "box_push_policy.PrivilegedCriticPolicy",
+  "policy_kwargs": {
+    "net_arch": {
+      "pi": [
+        256,
+        256
+      ],
+      "vf": [
+        256,
+        256
+      ]
+    },
+    "activation_fn": "ReLU",
+    "log_std_init": -2.995732273553991,
+    "privileged_inputs": null
+  },
+  "privileged_inputs": null,
+  "teaching_env_steps": 868509,
+  "collection_seed_base": 60000000,
+  "check_seed_base": 40000000,
+  "rounds": [
+    {
+      "episodes": 400,
+      "success_noise_free": 1.0,
+      "success_with_noise": 1.0,
+      "median_success_time_s": 3.244999999999864,
+      "label_shares": {
+        "stop": 0.15317518785914247,
+        "reverse": 0.024119640489170473,
+        "approach": 0.061485192279357594,
+        "push": 0.7612199793723294
+      },
+      "env_steps": 135527,
+      "round": 0,
+      "driver": "teacher",
+      "new_samples": 67870,
+      "samples": 67870,
+      "learning_rate": 0.001,
+      "train_loss": 0.07544921504333615,
+      "collect_seconds": 19.5,
+      "train_seconds": 17.6,
+      "checkpoint": "runs\\box_push_mecanum_student\\seed_10\\checkpoints\\box_push_mecanum_student_seed_10_round_0.zip"
+    },
+    {
+      "episodes": 240,
+      "success_noise_free": 0.9833333333333333,
+      "success_with_noise": 0.9916666666666667,
+      "median_success_time_s": 3.3349999999998543,
+      "label_shares": {
+        "stop": 0.07750585324910544,
+        "reverse": 0.09592702213190794,
+        "approach": 0.07682113354243053,
+        "push": 0.749745991076556
+      },
+      "throttle_direction_agreement": 0.7685417611217392,
+      "mean_absolute_error": [
+        0.2512846813394179,
+        0.17479066620650985,
+        0.2903039425111858
+      ],
+      "env_steps": 90431,
+      "round": 1,
+      "driver": "student",
+      "new_samples": 45274,
+      "samples": 113144,
+      "learning_rate": 0.00075,
+      "train_loss": 0.14890816420316697,
+      "collect_seconds": 19.1,
+      "train_seconds": 20.6,
+      "checkpoint": "runs\\box_push_mecanum_student\\seed_10\\checkpoints\\box_push_mecanum_student_seed_10_round_1.zip"
+    },
+    {
+      "episodes": 240,
+      "success_noise_free": 1.0,
+      "success_with_noise": 1.0,
+      "median_success_time_s": 3.619999999999823,
+      "label_shares": {
+        "stop": 0.07366649691118836,
+        "reverse": 0.0370214556163231,
+        "approach": 0.058587782033965856,
+        "push": 0.8307242654385227
+      },
+      "throttle_direction_agreement": 0.8442232224020575,
+      "mean_absolute_error": [
+        0.1548130986368773,
+        0.11987139708308306,
+        0.13310534879412694
+      ],
+      "env_steps": 90206,
+      "round": 2,
+      "driver": "student",
+      "new_samples": 45163,
+      "samples": 158307,
+      "learning_rate": 0.0005625000000000001,
+      "train_loss": 0.17347324822098018,
+      "collect_seconds": 19.7,
+      "train_seconds": 16.9,
+      "checkpoint": "runs\\box_push_mecanum_student\\seed_10\\checkpoints\\box_push_mecanum_student_seed_10_round_2.zip"
+    },
+    {
+      "episodes": 240,
+      "success_noise_free": 0.9916666666666667,
+      "success_with_noise": 0.9916666666666667,
+      "median_success_time_s": 3.519999999999834,
+      "label_shares": {
+        "stop": 0.18127289475375422,
+        "reverse": 0.04423641310169019,
+        "approach": 0.07150660868447549,
+        "push": 0.7029840834600801
+      },
+      "throttle_direction_agreement": 0.8123793591558358,
+      "mean_absolute_error": [
+        0.14635156412134706,
+        0.14707008303201263,
+        0.1464940278086485
+      ],
+      "env_steps": 93252,
+      "round": 3,
+      "driver": "student",
+      "new_samples": 46681,
+      "samples": 204988,
+      "learning_rate": 0.000421875,
+      "train_loss": 0.1856923147290945,
+      "collect_seconds": 20.1,
+      "train_seconds": 16.2,
+      "checkpoint": "runs\\box_push_mecanum_student\\seed_10\\checkpoints\\box_push_mecanum_student_seed_10_round_3.zip"
+    },
+    {
+      "episodes": 240,
+      "success_noise_free": 1.0,
+      "success_with_noise": 1.0,
+      "median_success_time_s": 3.774999999999806,
+      "label_shares": {
+        "stop": 0.15818921668362157,
+        "reverse": 0.032892505934214986,
+        "approach": 0.0496990505256019,
+        "push": 0.7592192268565615
+      },
+      "throttle_direction_agreement": 0.8400708768355827,
+      "mean_absolute_error": [
+        0.1254422582762697,
+        0.09696054360717896,
+        0.10594873552561423
+      ],
+      "env_steps": 94248,
+      "round": 4,
+      "driver": "student",
+      "new_samples": 47184,
+      "samples": 252172,
+      "learning_rate": 0.00031640625,
+      "train_loss": 0.189643650688231,
+      "collect_seconds": 20.4,
+      "train_seconds": 18.2,
+      "checkpoint": "runs\\box_push_mecanum_student\\seed_10\\checkpoints\\box_push_mecanum_student_seed_10_round_4.zip"
+    },
+    {
+      "episodes": 240,
+      "success_noise_free": 1.0,
+      "success_with_noise": 1.0,
+      "median_success_time_s": 3.654999999999819,
+      "label_shares": {
+        "stop": 0.20101633860800205,
+        "reverse": 0.03430678845576569,
+        "approach": 0.047450576782880914,
+        "push": 0.7172262961533513
+      },
+      "throttle_direction_agreement": 0.8465840176031771,
+      "mean_absolute_error": [
+        0.11116075810326222,
+        0.09754573195981155,
+        0.1096730380204541
+      ],
+      "env_steps": 93165,
+      "round": 5,
+      "driver": "student",
+      "new_samples": 46638,
+      "samples": 298810,
+      "learning_rate": 0.0002373046875,
+      "train_loss": 0.19037458512932062,
+      "collect_seconds": 22.4,
+      "train_seconds": 19.9,
+      "checkpoint": "runs\\box_push_mecanum_student\\seed_10\\checkpoints\\box_push_mecanum_student_seed_10_round_5.zip"
+    },
+    {
+      "episodes": 240,
+      "success_noise_free": 1.0,
+      "success_with_noise": 1.0,
+      "median_success_time_s": 3.5249999999998334,
+      "label_shares": {
+        "stop": 0.1808553515450067,
+        "reverse": 0.03842364532019704,
+        "approach": 0.051209135691894316,
+        "push": 0.729511867442902
+      },
+      "throttle_direction_agreement": 0.843090652256777,
+      "mean_absolute_error": [
+        0.11790665803464735,
+        0.09789531784022819,
+        0.10177475989186578
+      ],
+      "env_steps": 89198,
+      "round": 6,
+      "driver": "student",
+      "new_samples": 44660,
+      "samples": 343470,
+      "learning_rate": 0.000177978515625,
+      "train_loss": 0.19273281000554562,
+      "collect_seconds": 21.8,
+      "train_seconds": 17.8,
+      "checkpoint": "runs\\box_push_mecanum_student\\seed_10\\checkpoints\\box_push_mecanum_student_seed_10_round_6.zip"
+    },
+    {
+      "episodes": 240,
+      "success_noise_free": 1.0,
+      "success_with_noise": 1.0,
+      "median_success_time_s": 3.6399999999998207,
+      "label_shares": {
+        "stop": 0.1323787713720346,
+        "reverse": 0.03430642328301132,
+        "approach": 0.04822464815350068,
+        "push": 0.7850901571914534
+      },
+      "throttle_direction_agreement": 0.8261682659126834,
+      "mean_absolute_error": [
+        0.14084313747687727,
+        0.09620527791549029,
+        0.11741241633640083
+      ],
+      "env_steps": 89834,
+      "round": 7,
+      "driver": "student",
+      "new_samples": 44977,
+      "samples": 388447,
+      "learning_rate": 0.00013348388671875,
+      "train_loss": 0.19792421281337738,
+      "collect_seconds": 18.9,
+      "train_seconds": 16.5,
+      "checkpoint": "runs\\box_push_mecanum_student\\seed_10\\checkpoints\\box_push_mecanum_student_seed_10_round_7.zip"
+    },
+    {
+      "episodes": 240,
+      "success_noise_free": 1.0,
+      "success_with_noise": 1.0,
+      "median_success_time_s": 3.7699999999998064,
+      "label_shares": {
+        "stop": 0.19572247854771246,
+        "reverse": 0.029968522271570867,
+        "approach": 0.04775559484282696,
+        "push": 0.7265534043378897
+      },
+      "throttle_direction_agreement": 0.856122096537432,
+      "mean_absolute_error": [
+        0.1041814451193436,
+        0.08718430957124314,
+        0.09871348052617733
+      ],
+      "env_steps": 92648,
+      "round": 8,
+      "driver": "student",
+      "new_samples": 46382,
+      "samples": 434829,
+      "learning_rate": 0.0001001129150390625,
+      "train_loss": 0.1964372417703271,
+      "collect_seconds": 20.7,
+      "train_seconds": 15.8,
+      "checkpoint": "runs\\box_push_mecanum_student\\seed_10\\checkpoints\\box_push_mecanum_student_seed_10_round_8.zip"
+    }
+  ],
+  "check_episodes": 300,
+  "check_success_rate": 0.9966666666666667,
+  "check_median_success_time_s": 3.5799999999998273,
+  "check_misses": [
+    {
+      "seed": 40100080,
+      "start": {
+        "car_x": 0.3644099234683451,
+        "car_y": -0.04260886547124212,
+        "car_yaw": -0.1941320662481952,
+        "box_x": 0.5619303359558186,
+        "box_y": -0.09019594153293103,
+        "box_yaw": -0.015021204273371822
+      },
+      "box": [
+        2.2931137458705613,
+        -1.8529228724480922
+      ]
+    }
+  ],
+  "minutes": 6.1,
+  "settings": {
+    "stage": "randomized",
+    "easy_box_distance": 0.09,
+    "randomized_box_distance_min": 0.09,
+    "randomized_box_distance_max": 0.5,
+    "randomized_box_lateral_max": 0.1,
+    "car_lateral_offset_max": 0.055,
+    "box_progress_reward_scale": 22.7,
+    "alignment_reward_scale": 0.0,
+    "target_x": 0.66,
+    "target_y": 0.0,
+    "success_radius": 0.15,
+    "success_hold_steps": 50,
+    "success_max_box_speed": 0.011,
+    "max_steps": 1500,
+    "frame_skip": 5,
+    "max_box_height": 0.075,
+    "max_box_speed": 0.11,
+    "box_floor_friction": 0.35,
+    "car_speed_limit": 0.22,
+    "car_speed_penalty_per_second": 22.7,
+    "lost_bumper_contact_grace_s": 0.25,
+    "target_overshoot_penalty": 0.0,
+    "uncontrolled_box_penalty": 0.05,
+    "leave_box_distance": 0.0,
+    "leave_box_time_s": 1.0,
+    "leave_box_penalty": 0.0,
+    "throttle_limit": 1.0,
+    "observe_time_left": false,
+    "privileged_critic_inputs": false,
+    "lidar_num_rays": 32,
+    "lidar_max_range": 0.6,
+    "lidar_noise_std": 0.01,
+    "camera": false,
+    "camera_width": 48,
+    "camera_height": 48,
+    "box_mass_scale": 1.0,
+    "friction_scale": 1.0,
+    "vehicle": "mecanum",
+    "bumper_friction": 0.5,
+    "motor_voltage_scale": 1.0,
+    "motor_spread": 0.15,
+    "motor_friction_scale": 1.0,
+    "motor_friction_spread": 0.3,
+    "lidar_scan_rate_hz": 10.0,
+    "lidar_clockwise": false,
+    "pose_noise_std": 0.003,
+    "heading_noise_std": 0.02,
+    "speed_noise_std": 0.03,
+    "turn_rate_noise_std": 0.05
+  }
+}

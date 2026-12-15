@@ -1,12 +1,19 @@
 import argparse
 import csv
+import dataclasses
 import json
 from pathlib import Path
 
 import numpy as np
 from stable_baselines3 import PPO
 
-from box_push import BoxPushSettings, car_x_behind_box, make_environment
+from box_push import (
+    CAR_GEOMETRY,
+    GEOMETRIES,
+    BoxPushSettings,
+    car_x_behind_box,
+    make_environment,
+)
 
 DEFAULTS = BoxPushSettings()
 
@@ -21,11 +28,12 @@ CAR_Y_VALUES = (-0.044, -0.022, 0.0, 0.022, 0.044)
 CAR_YAW_VALUES = (-0.25, -0.08, 0.08, 0.25)
 
 
-def fixed_evaluation_starts(target_x, target_y):
+def fixed_evaluation_starts(target_x, target_y, geometry=CAR_GEOMETRY):
+    """The 20 fixed starts, the vehicle (`geometry`) just behind the box."""
     box_x = target_x - EVAL_BOX_DISTANCE
     return tuple(
         {
-            "car_x": car_x_behind_box(box_x, car_yaw, 0.0),
+            "car_x": car_x_behind_box(box_x, car_yaw, 0.0, geometry),
             "car_y": target_y + car_y,
             "car_yaw": car_yaw,
             "box_x": box_x,
@@ -104,6 +112,34 @@ def _heatmap_svg(success_rates):
             )
     elements.append("</svg>")
     return "\n".join(elements) + "\n"
+
+
+def settings_overrides(items):
+    """BoxPushSettings fields from --set FIELD=VALUE items (JSON values)."""
+    fields = {field.name: field for field in dataclasses.fields(BoxPushSettings)}
+    overrides = {}
+    for item in items or ():
+        name, separator, text = item.partition("=")
+        name = name.strip().replace("-", "_")
+        if not separator or name not in fields:
+            raise ValueError(f"--set needs FIELD=VALUE with a BoxPushSettings field: {item!r}")
+        try:
+            value = json.loads(text)
+        except json.JSONDecodeError:
+            value = text
+        overrides[name] = value
+    return overrides
+
+
+def taught_settings(model_path):
+    """The BoxPushSettings a student was taught with, from the _config.json
+    teach_box_push.py saves next to it (fields this code no longer has are
+    skipped)."""
+    model_path = Path(model_path)
+    config = model_path.with_name(model_path.stem + "_config.json")
+    taught = json.loads(config.read_text(encoding="utf-8"))["settings"]
+    fields = {field.name for field in dataclasses.fields(BoxPushSettings)}
+    return BoxPushSettings(**{k: v for k, v in taught.items() if k in fields})
 
 
 def evaluate_model(
@@ -261,6 +297,21 @@ def main():
             "gives starts no earlier test has seen."
         ),
     )
+    parser.add_argument(
+        "--vehicle",
+        choices=("car", "mecanum"),
+        default="car",
+        help="car: the steered car; mecanum: the real robot (box_push_mecanum.xml).",
+    )
+    parser.add_argument(
+        "--set",
+        action="append",
+        metavar="FIELD=VALUE",
+        help=(
+            "Any other BoxPushSettings field, e.g. --set lidar_scan_rate_hz=10 "
+            "--set motor_spread=0.15 (repeatable; values are JSON)."
+        ),
+    )
     parser.add_argument("--tuning-runs", type=int, required=True)
     parser.add_argument("--tuning-timesteps", type=int, required=True)
     parser.add_argument(
@@ -337,15 +388,20 @@ def main():
             observe_time_left=not args.hide_time_left,
             throttle_limit=args.throttle_limit,
             privileged_critic_inputs=args.privileged_critic,
+            vehicle=args.vehicle,
         )
-    except ValueError as error:
+        overrides = settings_overrides(args.set)
+        settings = dataclasses.replace(settings, **overrides)
+    except (TypeError, ValueError) as error:
         parser.error(str(error))
     evaluation_starts = (
         random_training_starts(
             settings, args.random_starts, args.random_start_seed_base
         )
         if args.random_starts
-        else fixed_evaluation_starts(settings.target_x, settings.target_y)
+        else fixed_evaluation_starts(
+            settings.target_x, settings.target_y, GEOMETRIES[settings.vehicle]
+        )
     )
     seed_reports = [
         evaluate_model(
@@ -415,6 +471,11 @@ def main():
             "max_steps": settings.max_steps,
             "max_box_speed": settings.max_box_speed,
             "frame_skip": settings.frame_skip,
+            "vehicle": settings.vehicle,
+            "overrides": overrides,
+            # Every environment setting as used (the fields above come
+            # from the command line, before --set).
+            "environment": dataclasses.asdict(settings),
         },
         "tuning_effort": {
             "runs_per_variant": args.tuning_runs,

@@ -23,6 +23,18 @@ second stage, which added speed but not success), and evaluated or watched
 with --privileged-critic --hide-time-left.
 
     python teach_box_push.py --seed 10
+
+With --vehicle mecanum the student learns to drive the real robot, a mecanum
+chassis, from box_push_mecanum_teacher.py: three commands [forward,
+sideways, turn] instead of [throttle, steering], the same 42 inputs. The
+hardware and sensor options (--motor-spread, --lidar-scan-rate,
+--pose-noise and the rest) vary what the student sees and drives in every
+episode; the teacher still labels from the true state.
+
+    python teach_box_push.py --seed 10 --vehicle mecanum --output models/box_push_mecanum_student_seed_10.zip
+
+With --wheel-control speed the robot has encoder motors: the commands are
+speeds, which its controller holds (box_push.py, MECANUM_SPEED_*).
 """
 
 import argparse
@@ -35,6 +47,7 @@ from pathlib import Path
 
 import numpy as np
 
+import box_push_mecanum_teacher
 import box_push_teacher
 from box_push import (
     PRIVILEGED_INPUTS,
@@ -44,6 +57,8 @@ from box_push import (
 )
 
 MODES = ("stop", "reverse", "approach", "push")
+# The scripted teacher for each vehicle (BoxPushSettings.vehicle).
+TEACHERS = {"car": box_push_teacher, "mecanum": box_push_mecanum_teacher}
 # Episode seeds, kept clear of validation (1,000,000+), the evaluation random
 # starts (3,000,000+) and the pilot's test starts (10,000,000+).
 COLLECTION_SEED_BASE = 60_000_000
@@ -58,15 +73,17 @@ def check_seed(seed, episode):
     return CHECK_SEED_BASE + seed * 10_000 + episode
 
 
-def teaching_settings(critic_inputs=False):
+def teaching_settings(critic_inputs=False, vehicle="car", **overrides):
     """The environment the student is taught in: evaluation rules, the time
     feature hidden (as --hide-time-left trains), critic-only values only
-    with `critic_inputs`."""
+    with `critic_inputs`, and any other BoxPushSettings fields given."""
     return BoxPushSettings(
         stage="randomized",
         observe_time_left=False,
         target_overshoot_penalty=0.0,
         privileged_critic_inputs=critic_inputs,
+        vehicle=vehicle,
+        **overrides,
     )
 
 
@@ -100,12 +117,14 @@ def run_episode(task):
     rng = np.random.default_rng((seed, 1))
     observation, info = env.reset(seed=seed)
     start = info["start_pose"]
+    teacher = TEACHERS[env.unwrapped.settings.vehicle]
+    action_size = env.action_space.shape[0]
     observations, labels, modes = [], [], []
     throttle_agree = 0
-    absolute_error = np.zeros(2)
+    absolute_error = np.zeros(action_size)
     steps = 0
     while True:
-        mode, label = box_push_teacher.teacher_mode_and_action(env)
+        mode, label = teacher.teacher_mode_and_action(env)
         if steps % stride == 0:
             observations.append(np.asarray(observation, dtype=np.float32))
             labels.append(label)
@@ -121,7 +140,7 @@ def run_episode(task):
                 np.sign(np.round(action[0] / 0.05)) == np.sign(np.round(label[0] / 0.05))
             )
         if noise_std > 0:
-            action = action + rng.normal(0.0, noise_std, size=2)
+            action = action + rng.normal(0.0, noise_std, size=action_size)
         observation, _, terminated, truncated, info = env.step(
             np.clip(action, -1.0, 1.0).astype(np.float32)
         )
@@ -305,7 +324,49 @@ def main():
         "--throttle-weight",
         type=float,
         default=4.0,
-        help="Loss weight of throttle errors relative to steering errors.",
+        help=(
+            "Loss weight of throttle errors (the car) or forward errors (the "
+            "mecanum robot) relative to the other commands."
+        ),
+    )
+    parser.add_argument(
+        "--vehicle",
+        choices=("car", "mecanum"),
+        default="car",
+        help="car: the steered car; mecanum: the real robot (box_push_mecanum.xml).",
+    )
+    defaults = BoxPushSettings()
+    hardware = parser.add_argument_group(
+        "hardware and sensors",
+        "Vary what the student drives and sees (BoxPushSettings fields of the "
+        "same name); the teacher labels from the true state.",
+    )
+    hardware.add_argument(
+        "--wheel-control",
+        choices=("voltage", "speed"),
+        default=defaults.wheel_control,
+        help="mecanum: voltage = plain TT motors; speed = encoder motors holding set speeds.",
+    )
+    hardware.add_argument(
+        "--encoder-counts", type=float, default=defaults.encoder_counts_per_rev,
+        help="Encoder counts per wheel revolution (--wheel-control speed).",
+    )
+    hardware.add_argument("--motor-spread", type=float, default=defaults.motor_spread)
+    hardware.add_argument(
+        "--motor-friction-spread", type=float, default=defaults.motor_friction_spread
+    )
+    hardware.add_argument("--bumper-friction", type=float, default=defaults.bumper_friction)
+    hardware.add_argument(
+        "--lidar-scan-rate", type=float, default=defaults.lidar_scan_rate_hz,
+        help="Hz; 0 = every ray new at every step.",
+    )
+    hardware.add_argument("--lidar-max-range", type=float, default=defaults.lidar_max_range)
+    hardware.add_argument("--lidar-noise", type=float, default=defaults.lidar_noise_std)
+    hardware.add_argument("--pose-noise", type=float, default=defaults.pose_noise_std)
+    hardware.add_argument("--heading-noise", type=float, default=defaults.heading_noise_std)
+    hardware.add_argument("--speed-noise", type=float, default=defaults.speed_noise_std)
+    hardware.add_argument(
+        "--turn-rate-noise", type=float, default=defaults.turn_rate_noise_std
     )
     parser.add_argument(
         "--action-std",
@@ -347,7 +408,26 @@ def main():
     th.set_num_threads(args.torch_threads)
     th.manual_seed(args.seed)
     generator = th.Generator().manual_seed(args.seed)
-    settings = teaching_settings(args.critic_inputs)
+    try:
+        settings = teaching_settings(
+            args.critic_inputs,
+            args.vehicle,
+            wheel_control=args.wheel_control,
+            encoder_counts_per_rev=args.encoder_counts,
+            motor_spread=args.motor_spread,
+            motor_friction_spread=args.motor_friction_spread,
+            bumper_friction=args.bumper_friction,
+            lidar_scan_rate_hz=args.lidar_scan_rate,
+            lidar_max_range=args.lidar_max_range,
+            lidar_noise_std=args.lidar_noise,
+            pose_noise_std=args.pose_noise,
+            heading_noise_std=args.heading_noise,
+            speed_noise_std=args.speed_noise,
+            turn_rate_noise_std=args.turn_rate_noise,
+        )
+    except ValueError as error:
+        parser.error(str(error))
+    teacher = TEACHERS[args.vehicle]
     run_dir = args.log_dir / f"seed_{args.seed}"
     (run_dir / "checkpoints").mkdir(parents=True, exist_ok=True)
     args.output.parent.mkdir(parents=True, exist_ok=True)
@@ -376,8 +456,9 @@ def main():
         device="cpu",
         policy_kwargs=policy_kwargs,
     )
+    action_weights = np.ones(env.action_space.shape[0], dtype=np.float32)
+    action_weights[0] = args.throttle_weight
     env.close()
-    action_weights = np.array((args.throttle_weight, 1.0), dtype=np.float32)
     lidar = slice(7, 7 + settings.lidar_num_rays)
     log_path = run_dir / "teach_log.json"
     rounds = []
@@ -485,17 +566,17 @@ def main():
         json.dump(
             {
                 "seed": args.seed,
-                "method": "DAgger from box_push_teacher.py (reward analysis doc, "
-                "'Toward 100% with no delay')",
+                "method": f"DAgger from {teacher.__name__}.py (reward analysis "
+                "doc, 'Toward 100% with no delay')",
                 "arguments": {
                     key: (str(value) if isinstance(value, Path) else value)
                     for key, value in vars(args).items()
                 },
                 "teacher": {
-                    name: getattr(box_push_teacher, name)
-                    for name in dir(box_push_teacher)
+                    name: getattr(teacher, name)
+                    for name in dir(teacher)
                     if name.isupper()
-                    and isinstance(getattr(box_push_teacher, name), (int, float))
+                    and isinstance(getattr(teacher, name), (int, float))
                 },
                 "policy": "box_push_policy.PrivilegedCriticPolicy",
                 "policy_kwargs": dict(

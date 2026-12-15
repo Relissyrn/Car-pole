@@ -8,6 +8,10 @@ import numpy as np
 
 
 XML = Path(__file__).with_name("box_push.xml")
+# The real robot: a mecanum chassis kit with four TT gear motors
+# (BoxPushSettings.vehicle = "mecanum").
+MECANUM_XML = Path(__file__).with_name("box_push_mecanum.xml")
+VEHICLES = ("car", "mecanum")
 FRAME_SKIP = 5
 # 15 s at 0.01 s per control step. A controlled push (about 0.3 m/s) from
 # the farthest randomized start (2.25 m) needs about 7 s plus the 0.5 s hold.
@@ -54,9 +58,157 @@ LIDAR_HEIGHT_ABOVE_ORIGIN = 0.051
 # into a speed-limit violation and repeated contact loss.
 START_GAP = -0.001
 
+
+
+@dataclass(frozen=True)
+class VehicleGeometry:
+    """Outline numbers the environment and the teachers need, per vehicle.
+
+    The bumper's front face is `bumper_front_extent` ahead of the vehicle
+    origin and `bumper_half_width` to each side. `body_front_extent` and
+    `body_half_width` give the front corners of the rest of the vehicle (the
+    car's tyres at full lock, the mecanum robot's plate), which can touch the
+    box first when the vehicle is turned. The origin rests `start_height`
+    above the floor, and the lidar scans `lidar_height_above_origin` above it.
+    """
+
+    bumper_front_extent: float
+    bumper_half_width: float
+    body_front_extent: float
+    body_half_width: float
+    start_height: float
+    lidar_height_above_origin: float
+
+    @property
+    def contact_centre_distance(self):
+        """Vehicle-box centre distance with the bumper flat on a box face."""
+        return self.bumper_front_extent + BOX_HALF_SIZE
+
+
+CAR_GEOMETRY = VehicleGeometry(
+    bumper_front_extent=BUMPER_FRONT_EXTENT,
+    bumper_half_width=BUMPER_HALF_WIDTH,
+    body_front_extent=TYRE_FRONT_EXTENT,
+    body_half_width=TYRE_HALF_WIDTH,
+    start_height=CAR_START_HEIGHT,
+    lidar_height_above_origin=LIDAR_HEIGHT_ABOVE_ORIGIN,
+)
+
+# Mecanum robot (box_push_mecanum.xml). The listing gives 430 g bare, about
+# 203 x 155 x 63 mm and TT motors with 48:1 gears; the other values are
+# estimates until the assembled robot is measured. Keep them in step with the
+# XML.
+MECANUM_GEOMETRY = VehicleGeometry(
+    # Flat 150 mm bumper on brackets ahead of the plate.
+    bumper_front_extent=0.110,
+    bumper_half_width=0.075,
+    # The plate's front corners: 101.5 mm ahead, 77.5 mm to each side.
+    body_front_extent=0.1015,
+    body_half_width=0.0775,
+    # Origin at axle height: 60 mm wheels.
+    start_height=0.030,
+    # Scan plane 84.5 mm above the floor, as on the car.
+    lidar_height_above_origin=0.0545,
+)
+GEOMETRIES = {"car": CAR_GEOMETRY, "mecanum": MECANUM_GEOMETRY}
+
+MECANUM_WHEEL_RADIUS = 0.030
+# Wheel centres: 63 mm ahead of and behind the centre, 64.5 mm to each side.
+MECANUM_HALF_WHEELBASE = 0.063
+MECANUM_HALF_TRACK = 0.0645
+MECANUM_TURN_ARM = MECANUM_HALF_WHEELBASE + MECANUM_HALF_TRACK
+# Wheel order: front left, front right, rear left, rear right. In the
+# standard mecanum layout wheel i turns at
+#   (vx + MECANUM_SIDE[i] * vy + MECANUM_TURN[i] * MECANUM_TURN_ARM * wz) / r
+# for forward speed vx, leftward speed vy and anticlockwise turn rate wz,
+# all in the robot's frame.
+MECANUM_SIDE = np.array((-1.0, 1.0, 1.0, -1.0))
+MECANUM_TURN = np.array((-1.0, 1.0, -1.0, 1.0))
+# TT gear motor (1:48) at a full command, taken as 6 V at the motor: 200 RPM
+# with no load and 0.8 kg cm at stall (Adafruit's data for this motor).
+# Gearbox and roller friction of 15% of the stall torque is an estimate: a
+# wheel whose command is below about 0.15 hardly turns. Near zero wheel
+# speed the friction rises linearly (MECANUM_FRICTION_SLOPE, N m s/rad)
+# instead of jumping, which keeps the explicit force model stable at the
+# 2 ms physics step for any friction level; below the threshold a wheel
+# creeps at a few mm/s instead of standing still.
+MECANUM_STALL_TORQUE = 0.8 * 9.81 / 100.0
+MECANUM_NO_LOAD_SPEED = 200.0 * 2.0 * np.pi / 60.0
+MECANUM_FRICTION_TORQUE = 0.15 * MECANUM_STALL_TORQUE
+MECANUM_FRICTION_SLOPE = 0.06
+# Roller grip on the floor (an estimate) with the 0.70 kg robot's weight
+# shared equally. A mecanum wheel can only push along its floor roller's
+# axis, at 45 degrees, so it delivers at most grip / sqrt(2) along its
+# rolling direction.
+MECANUM_ROLLER_GRIP = 0.6
+MECANUM_MASS = 0.70
+MECANUM_WHEEL_LOAD = MECANUM_MASS * 9.81 / 4.0
+# Top speeds with no load at a full command: 0.63 m/s forward or sideways,
+# 4.9 rad/s turning on the spot.
+MECANUM_TOP_SPEED = MECANUM_NO_LOAD_SPEED * MECANUM_WHEEL_RADIUS
+MECANUM_TOP_TURN_RATE = MECANUM_TOP_SPEED / MECANUM_TURN_ARM
+
+# Encoder motors (BoxPushSettings.wheel_control = "speed"). The robot's
+# microcontroller holds each wheel at a set speed. The action, through the
+# same mixer, asks for up to MECANUM_SPEED_COMMAND_MAX m/s forward or
+# sideways, or MECANUM_SPEED_COMMAND_MAX / MECANUM_TURN_ARM rad/s of turn.
+# Every 2 ms physics step the controller moves each wheel's set point toward
+# the one asked for, by at most MECANUM_SPEED_RAMP m/s^2 at the rim, reads
+# each encoder, estimates the wheel's speed from the counts over the last
+# MECANUM_SPEED_WINDOW_STEPS steps (20 ms) and sets that motor's command to
+#   speed_set / MECANUM_NO_LOAD_SPEED + MECANUM_SPEED_KS * sign(speed_set)
+#   + MECANUM_SPEED_KA * change of speed_set per second
+#   + MECANUM_SPEED_KP * error + MECANUM_SPEED_KI * integral of error
+# (speeds in rad/s at the wheel), clipped to [-1, 1]. The integral stops
+# growing while the command is clipped. The ramp keeps the wheels within
+# their grip, and the KA term gives the torque that accelerates the robot,
+# so the integral does not wind up during a ramp and overshoot after it.
+# KA lies between the robot's inertia per wheel over the stall torque when
+# driving straight (0.0033) and when turning (0.0019). With these numbers a
+# step reaches 90% in 0.04-0.07 s with at most 1.4% overshoot driving
+# straight, 11% turning and 6% pushing the box.
+# The real controller must run the same loop with the same numbers.
+MECANUM_SPEED_COMMAND_MAX = 0.4
+MECANUM_SPEED_RAMP = 2.0
+MECANUM_SPEED_WINDOW_STEPS = 10
+MECANUM_SPEED_KP = 0.05
+MECANUM_SPEED_KI = 0.7
+MECANUM_SPEED_KS = 0.1
+MECANUM_SPEED_KA = 0.0025
+# Encoder counts per wheel revolution: a 1:48 TT motor's hall encoder,
+# counting every edge of both channels (SparkFun's DG01D-E gives about 3
+# pulses per motor turn on each channel).
+MECANUM_ENCODER_COUNTS = 576
+WHEEL_CONTROLS = ("voltage", "speed")
+
+
+def mecanum_wheel_commands(action):
+    """The robot's mixer: [forward, sideways, turn] -> four wheel commands.
+
+    Each action is in [-1, 1]: forward drives all four wheels, sideways
+    (positive = left) and turn (positive = anticlockwise) add +/- to each
+    wheel as the mecanum layout needs. A full command on one axis alone
+    drives every wheel fully; when the sum would exceed 1 on any wheel, all
+    four are scaled down together, so the robot keeps the commanded direction
+    at a lower speed. The real robot's controller must use the same mixer,
+    with command 1 = full motor voltage.
+    """
+    forward, sideways, turn = (float(value) for value in action)
+    commands = forward + MECANUM_SIDE * sideways + MECANUM_TURN * turn
+    largest = float(np.max(np.abs(commands)))
+    if largest > 1.0:
+        commands = commands / largest
+    return commands
+
+
 # Independent stream id for action noise, so it never shares a sequence with
 # the environment's np_random (which drives LiDAR noise and start sampling).
 ACTION_NOISE_STREAM = 1
+# Independent stream for per-episode hardware draws (motor spread, lidar
+# phase), so the starts and lidar noise do not change when they are on.
+HARDWARE_STREAM = 2
+# Independent stream for noise on the vehicle's own inputs (pose, speeds).
+SENSOR_STREAM = 3
 
 # Critic-only observation values (BoxPushSettings.privileged_critic_inputs),
 # in order. Box angles use 4x the yaw: the square box looks the same every
@@ -92,12 +244,13 @@ def privileged_input_slice(settings):
     return (start, start + len(PRIVILEGED_INPUTS))
 
 
-def car_x_behind_box(box_x, car_yaw, box_yaw):
-    """Car x whose front is START_GAP from the box rear (negative overlaps)."""
+def car_x_behind_box(box_x, car_yaw, box_yaw, geometry=CAR_GEOMETRY):
+    """Vehicle x whose front is START_GAP from the box rear (negative overlaps)."""
     cos_yaw, sin_yaw = np.cos(car_yaw), abs(np.sin(car_yaw))
     car_front = max(
-        BUMPER_FRONT_EXTENT * cos_yaw + BUMPER_HALF_WIDTH * sin_yaw,
-        TYRE_FRONT_EXTENT * cos_yaw + TYRE_HALF_WIDTH * sin_yaw,
+        geometry.bumper_front_extent * cos_yaw
+        + geometry.bumper_half_width * sin_yaw,
+        geometry.body_front_extent * cos_yaw + geometry.body_half_width * sin_yaw,
     )
     box_rear = BOX_HALF_SIZE * (np.cos(box_yaw) + abs(np.sin(box_yaw)))
     return float(box_x - (car_front + box_rear + START_GAP))
@@ -107,6 +260,12 @@ def _action_noise_rng(seed):
     if seed is None:
         return np.random.default_rng()
     return np.random.default_rng([int(seed), ACTION_NOISE_STREAM])
+
+
+def _hardware_rng(seed):
+    if seed is None:
+        return np.random.default_rng()
+    return np.random.default_rng([int(seed), HARDWARE_STREAM])
 
 
 @dataclass(frozen=True)
@@ -221,10 +380,88 @@ class BoxPushSettings:
     camera_height: int = 48
     box_mass_scale: float = 1.0
     friction_scale: float = 1.0
+    # "car": the steered four-wheel car of box_push.xml, actions [throttle,
+    # steering]. "mecanum": the real robot, a mecanum chassis with four TT
+    # motors (box_push_mecanum.xml), actions [forward, sideways, turn]
+    # through mecanum_wheel_commands. The observation is the same 42 values.
+    vehicle: str = "car"
+    # Mecanum only. Friction between the robot (bumper, plate, wheels) and
+    # the box; an estimate until the real bumper is chosen. MuJoCo uses the
+    # larger of this and the box's own 0.35.
+    bumper_friction: float = 0.5
+    # Mecanum only: what the four motors get. motor_voltage_scale multiplies
+    # every command (battery level: 0.85 = 15% less voltage at a full
+    # command). Each episode draws each wheel's own voltage gain within
+    # +/-motor_spread (motors differ: Adafruit gives +/-10% on speed) and its
+    # friction within +/-motor_friction_spread of
+    # MECANUM_FRICTION_TORQUE * motor_friction_scale.
+    motor_voltage_scale: float = 1.0
+    motor_spread: float = 0.0
+    motor_friction_scale: float = 1.0
+    motor_friction_spread: float = 0.0
+    # Mecanum only. "voltage": the action sets the motors' voltages, as with
+    # the kit's plain TT motors. "speed": encoder motors, whose controller
+    # holds each wheel at the speed the action asks for (MECANUM_SPEED_*);
+    # encoder_counts_per_rev is the encoders' resolution at the wheel.
+    wheel_control: str = "voltage"
+    encoder_counts_per_rev: float = MECANUM_ENCODER_COUNTS
+    # Lidar timing. 0: every ray is new at every control step. A positive
+    # rate models a spinning lidar: each ray is updated only when the head
+    # passes it, so a full sweep takes 1 / rate seconds and a ray can be that
+    # old (LD06/LD19 spin at about 10 Hz). The head starts at a random angle
+    # each episode and turns anticlockwise, or clockwise with
+    # lidar_clockwise.
+    lidar_scan_rate_hz: float = 0.0
+    lidar_clockwise: bool = False
+    # Noise on the vehicle's own inputs, drawn fresh every control step (on
+    # the real robot they come from a tracking camera and a gyro, not the
+    # simulator): position x and y (m), heading (rad, before its sine and
+    # cosine), forward and sideways speed (m/s) and turn rate (rad/s).
+    pose_noise_std: float = 0.0
+    heading_noise_std: float = 0.0
+    speed_noise_std: float = 0.0
+    turn_rate_noise_std: float = 0.0
 
     def __post_init__(self):
         if self.stage not in {"easy", "randomized"}:
             raise ValueError("stage must be 'easy' or 'randomized'.")
+        if self.vehicle not in VEHICLES:
+            raise ValueError(f"vehicle must be one of {VEHICLES}.")
+        if self.vehicle == "mecanum" and self.throttle_limit != 1.0:
+            raise ValueError("throttle_limit applies to the car only.")
+        if self.wheel_control not in WHEEL_CONTROLS:
+            raise ValueError(f"wheel_control must be one of {WHEEL_CONTROLS}.")
+        if self.wheel_control == "speed" and self.vehicle != "mecanum":
+            raise ValueError("wheel_control 'speed' needs the mecanum robot.")
+        if (
+            not np.isfinite(self.encoder_counts_per_rev)
+            or self.encoder_counts_per_rev <= 0
+        ):
+            raise ValueError("encoder_counts_per_rev must be positive.")
+        if (
+            not np.isfinite(self.bumper_friction)
+            or self.bumper_friction <= 0
+            or not np.isfinite(self.motor_voltage_scale)
+            or self.motor_voltage_scale <= 0
+            or not np.isfinite(self.motor_friction_scale)
+            or self.motor_friction_scale < 0
+            or not 0 <= self.motor_spread < 1
+            or not 0 <= self.motor_friction_spread < 1
+        ):
+            raise ValueError(
+                "bumper_friction and motor_voltage_scale must be positive, "
+                "motor_friction_scale >= 0 and the spreads in [0, 1)."
+            )
+        if not np.isfinite(self.lidar_scan_rate_hz) or self.lidar_scan_rate_hz < 0:
+            raise ValueError("lidar_scan_rate_hz must be finite and >= 0.")
+        sensor_noise = (
+            self.pose_noise_std,
+            self.heading_noise_std,
+            self.speed_noise_std,
+            self.turn_rate_noise_std,
+        )
+        if not np.all(np.isfinite(sensor_noise)) or min(sensor_noise) < 0:
+            raise ValueError("Sensor noise settings must be finite and >= 0.")
         if (
             not np.isfinite(self.success_radius)
             or self.success_radius <= 0
@@ -329,7 +566,21 @@ class BoxPushSettings:
             raise ValueError("Target coordinates must be finite.")
 
 
-def build_model(settings=BoxPushSettings(), xml_path=XML):
+MECANUM_ROBOT_GEOMS = (
+    "plate_middle",
+    "plate_front",
+    "plate_rear",
+    "front_bumper",
+    "wheel_front_left",
+    "wheel_front_right",
+    "wheel_rear_left",
+    "wheel_rear_right",
+)
+
+
+def build_model(settings=BoxPushSettings(), xml_path=None):
+    if xml_path is None:
+        xml_path = MECANUM_XML if settings.vehicle == "mecanum" else XML
     if not xml_path.is_file():
         raise FileNotFoundError(f"MuJoCo box-pushing model not found: {xml_path}")
     model = mujoco.MjModel.from_xml_path(str(xml_path))
@@ -337,8 +588,13 @@ def build_model(settings=BoxPushSettings(), xml_path=XML):
         raise ValueError(
             f"Expected a 0.002 s physics timestep, got {model.opt.timestep}."
         )
-    if model.nu != 6:
+    if settings.vehicle == "car" and model.nu != 6:
         raise ValueError(f"Expected six car actuators, found {model.nu}.")
+    if settings.vehicle == "mecanum" and model.nu != 0:
+        raise ValueError(
+            "The mecanum model has no actuators: box_push.py applies the wheel "
+            f"forces itself; found {model.nu}."
+        )
 
     box_id = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, "box")
     if box_id < 0:
@@ -346,14 +602,24 @@ def build_model(settings=BoxPushSettings(), xml_path=XML):
     model.body_mass[box_id] *= settings.box_mass_scale
     model.body_inertia[box_id] *= settings.box_mass_scale
 
-    friction_geoms = (
-        "ground",
-        "tire_front_left",
-        "tire_front_right",
-        "tire_rear_left",
-        "tire_rear_right",
-        "push_box",
-    )
+    if settings.vehicle == "mecanum":
+        # The wheels never touch the floor here (their grip is in the force
+        # model, scaled by friction_scale there).
+        friction_geoms = ("ground", "push_box")
+        for name in MECANUM_ROBOT_GEOMS:
+            geom_id = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_GEOM, name)
+            if geom_id < 0:
+                raise RuntimeError(f"The MuJoCo model is missing geom {name!r}.")
+            model.geom_friction[geom_id, 0] = settings.bumper_friction
+    else:
+        friction_geoms = (
+            "ground",
+            "tire_front_left",
+            "tire_front_right",
+            "tire_rear_left",
+            "tire_rear_right",
+            "push_box",
+        )
     for name in ("ground", "push_box"):
         geom_id = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_GEOM, name)
         if geom_id < 0:
@@ -396,9 +662,10 @@ def _set_free_pose(model, data, joint_name, x, y, z, yaw):
 class BoxPushEnv(gym.Env):
     metadata = {"render_modes": []}
 
-    def __init__(self, settings=BoxPushSettings(), xml_path=XML):
+    def __init__(self, settings=BoxPushSettings(), xml_path=None):
         super().__init__()
         self.settings = settings
+        self.geometry = GEOMETRIES[settings.vehicle]
         self.model = build_model(settings, xml_path)
         self.data = mujoco.MjData(self.model)
         self.car_id = mujoco.mj_name2id(
@@ -418,26 +685,70 @@ class BoxPushEnv(gym.Env):
         self.target = np.array(
             (settings.target_x, settings.target_y), dtype=np.float64
         )
-        # Car-style controls: [throttle, steering], each in [-1, 1]. Throttle
-        # drives all four wheels equally (independent wheel torques let random
-        # policies turn the car like a tank); steering spans the full joint
-        # limit, so no part of the action range is clipped away.
-        def actuator_ids(names):
-            ids = [
-                mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_ACTUATOR, name)
-                for name in names
-            ]
-            if min(ids) < 0:
-                raise RuntimeError(f"The MuJoCo model is missing actuators {names}.")
-            return np.array(ids)
+        if settings.vehicle == "mecanum":
+            # [forward, sideways, turn], each in [-1, 1], through the mixer
+            # (mecanum_wheel_commands) to the four motors; the chassis moves
+            # on x, y and yaw joints driven by the wheel forces (step()).
+            def joint_address(name):
+                joint_id = mujoco.mj_name2id(
+                    self.model, mujoco.mjtObj.mjOBJ_JOINT, name
+                )
+                if joint_id < 0:
+                    raise RuntimeError(f"The MuJoCo model is missing joint {name!r}.")
+                return (
+                    int(self.model.jnt_qposadr[joint_id]),
+                    int(self.model.jnt_dofadr[joint_id]),
+                )
 
-        self._drive_ids = actuator_ids(DRIVE_ACTUATORS)
-        self._steer_ids = actuator_ids(STEER_ACTUATORS)
-        self._steer_limit = float(
-            np.min(np.abs(self.model.actuator_ctrlrange[self._steer_ids]))
-        )
+            addresses = [joint_address(name) for name in ("car_x", "car_y", "car_yaw")]
+            self._planar_qpos = np.array([qpos for qpos, _ in addresses])
+            self._planar_dofs = np.array([dof for _, dof in addresses])
+            self._wheel_commands = np.zeros(4, dtype=np.float64)
+            # Encoder motors: the controller's speed set points (rad/s), the
+            # wheels' turned angles, the encoder counts of the last
+            # MECANUM_SPEED_WINDOW_STEPS + 1 physics steps and the integrals.
+            self._speed_control = settings.wheel_control == "speed"
+            self._wheel_setpoints = np.zeros(4, dtype=np.float64)
+            self._wheel_ramped = np.zeros(4, dtype=np.float64)
+            self._wheel_angle = np.zeros(4, dtype=np.float64)
+            self._encoder_history = deque(maxlen=MECANUM_SPEED_WINDOW_STEPS + 1)
+            self._speed_integral = np.zeros(4, dtype=np.float64)
+            self._wheel_gain = np.full(4, settings.motor_voltage_scale)
+            self._wheel_friction = np.full(
+                4, MECANUM_FRICTION_TORQUE * settings.motor_friction_scale
+            )
+            self._wheel_grip_limit = (
+                MECANUM_ROLLER_GRIP
+                * settings.friction_scale
+                * MECANUM_WHEEL_LOAD
+                / np.sqrt(2.0)
+            )
+            action_size = 3
+        else:
+            # Car-style controls: [throttle, steering], each in [-1, 1].
+            # Throttle drives all four wheels equally (independent wheel
+            # torques let random policies turn the car like a tank); steering
+            # spans the full joint limit, so no part of the action range is
+            # clipped away.
+            def actuator_ids(names):
+                ids = [
+                    mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_ACTUATOR, name)
+                    for name in names
+                ]
+                if min(ids) < 0:
+                    raise RuntimeError(
+                        f"The MuJoCo model is missing actuators {names}."
+                    )
+                return np.array(ids)
+
+            self._drive_ids = actuator_ids(DRIVE_ACTUATORS)
+            self._steer_ids = actuator_ids(STEER_ACTUATORS)
+            self._steer_limit = float(
+                np.min(np.abs(self.model.actuator_ctrlrange[self._steer_ids]))
+            )
+            action_size = 2
         self.action_space = gym.spaces.Box(
-            low=-1.0, high=1.0, shape=(2,), dtype=np.float32
+            low=-1.0, high=1.0, shape=(action_size,), dtype=np.float32
         )
         # car (7) + LiDAR + target (2) [+ critic-only values] + time remaining (1)
         privileged_size = (
@@ -498,6 +809,13 @@ class BoxPushEnv(gym.Env):
             endpoint=False,
             dtype=np.float64,
         )
+        # Spinning lidar (lidar_scan_rate_hz > 0): the last reading of each
+        # ray and the head's angle, in turns from the first ray (straight
+        # behind), counted the way the head spins.
+        self._lidar_held = np.full(
+            settings.lidar_num_rays, settings.lidar_max_range, dtype=np.float64
+        )
+        self._lidar_head = 0.0
         self.control_dt = settings.frame_skip * self.model.opt.timestep
         self.lost_contact_grace_steps = max(
             1, int(np.ceil(settings.lost_bumper_contact_grace_s / self.control_dt - 1e-9))
@@ -577,8 +895,8 @@ class BoxPushEnv(gym.Env):
             local_lateral = -sin_yaw * relative[0] + cos_yaw * relative[1]
             # Contact on the bumper's front face (not its sides).
             if (
-                local_forward >= BUMPER_FRONT_EXTENT - 0.004
-                and abs(local_lateral) <= BUMPER_HALF_WIDTH
+                local_forward >= self.geometry.bumper_front_extent - 0.004
+                and abs(local_lateral) <= self.geometry.bumper_half_width
             ):
                 return True
         return False
@@ -602,22 +920,46 @@ class BoxPushEnv(gym.Env):
         )
         return velocity
 
-    def _lidar_scan(self, car_position, car_yaw):
+    def _lidar_rays_due(self):
+        """Indices of the rays to read now.
+
+        Every ray, unless the lidar spins (lidar_scan_rate_hz > 0): then only
+        those the head passed during the last control step, so each ray is as
+        old as the time since the head last passed it.
+        """
+        rays = self.settings.lidar_num_rays
+        if self.settings.lidar_scan_rate_hz <= 0:
+            return np.arange(rays)
+        previous = self._lidar_head
+        self._lidar_head = previous + (
+            self.settings.lidar_scan_rate_hz * self.control_dt
+        )
+        # Ray k (counted the way the head spins) is passed at head = k / rays
+        # (mod 1): the ones with previous < k / rays + whole turns <= now.
+        passed = np.arange(
+            int(np.floor(previous * rays)) + 1, int(np.floor(self._lidar_head * rays)) + 1
+        )
+        order = passed % rays
+        if self.settings.lidar_clockwise:
+            order = (-order) % rays
+        return np.unique(order)
+
+    def _lidar_scan(self, car_position, car_yaw, rays_due=None):
         origin = np.array(
             (
                 car_position[0],
                 car_position[1],
-                car_position[2] + LIDAR_HEIGHT_ABOVE_ORIGIN,
+                car_position[2] + self.geometry.lidar_height_above_origin,
             ),
             dtype=np.float64,
         )
-        ranges = np.full(
-            self.settings.lidar_num_rays,
-            self.settings.lidar_max_range,
-            dtype=np.float64,
-        )
+        if rays_due is None:
+            rays_due = np.arange(self.settings.lidar_num_rays)
+        ranges = self._lidar_held.copy()
+        ranges[rays_due] = self.settings.lidar_max_range
         geom_id = np.empty(1, dtype=np.int32)
-        for index, angle in enumerate(self._lidar_angles):
+        for index in rays_due:
+            angle = self._lidar_angles[index]
             direction = np.array(
                 (np.cos(car_yaw + angle), np.sin(car_yaw + angle), 0.0),
                 dtype=np.float64,
@@ -635,14 +977,21 @@ class BoxPushEnv(gym.Env):
             if 0.0 <= distance < self.settings.lidar_max_range:
                 ranges[index] = distance
 
-        hit_mask = ranges < self.settings.lidar_max_range
+        # Noise on the rays read now; held rays keep the reading they got.
+        # With every ray due this draws exactly as before the spinning
+        # option existed, so earlier results replay unchanged.
+        due = np.zeros(self.settings.lidar_num_rays, dtype=bool)
+        due[rays_due] = True
+        hit_mask = due & (ranges < self.settings.lidar_max_range)
         if self.settings.lidar_noise_std and np.any(hit_mask):
             ranges[hit_mask] += self.np_random.normal(
                 0.0,
                 self.settings.lidar_noise_std,
                 size=int(np.count_nonzero(hit_mask)),
             )
-        return np.clip(ranges, 0.0, self.settings.lidar_max_range)
+        ranges = np.clip(ranges, 0.0, self.settings.lidar_max_range)
+        self._lidar_held[due] = ranges[due]
+        return ranges
 
     def _camera_image(self):
         if self._renderer is None:
@@ -664,8 +1013,8 @@ class BoxPushEnv(gym.Env):
             self._renderer = None
         super().close()
 
-    def _observation(self):
-        state = self._state_observation()
+    def _observation(self, rays_due=None):
+        state = self._state_observation(rays_due)
         if self.settings.camera:
             return {"state": state, "image": self._camera_image()}
         return state
@@ -697,28 +1046,52 @@ class BoxPushEnv(gym.Env):
             dtype=np.float64,
         )
 
-    def _state_observation(self):
+    def _state_observation(self, rays_due=None):
         car_position = self.data.xpos[self.car_id]
         car_yaw = _yaw_from_quaternion(self.data.xquat[self.car_id])
         car_velocity = self._body_velocity(self.car_id)
-        lidar_ranges = self._lidar_scan(car_position, car_yaw)
+        lidar_ranges = self._lidar_scan(car_position, car_yaw, rays_due)
         privileged = (
             self._privileged_values(car_position, car_yaw)
             if self.settings.privileged_critic_inputs
             else np.zeros(0, dtype=np.float64)
         )
+        own = np.array(
+            (
+                car_position[0],
+                car_position[1],
+                car_yaw,
+                car_velocity[3],
+                car_velocity[4],
+                car_velocity[2],
+            ),
+            dtype=np.float64,
+        )
+        settings = self.settings
+        noise = np.array(
+            (
+                settings.pose_noise_std,
+                settings.pose_noise_std,
+                settings.heading_noise_std,
+                settings.speed_noise_std,
+                settings.speed_noise_std,
+                settings.turn_rate_noise_std,
+            )
+        )
+        if np.any(noise > 0):
+            own = own + noise * self._sensor_random.standard_normal(6)
         return np.asarray(
             np.concatenate(
                 (
                     np.array(
                         (
-                            car_position[0],
-                            car_position[1],
-                            np.sin(car_yaw),
-                            np.cos(car_yaw),
-                            car_velocity[3],
-                            car_velocity[4],
-                            car_velocity[2],
+                            own[0],
+                            own[1],
+                            np.sin(own[2]),
+                            np.cos(own[2]),
+                            own[3],
+                            own[4],
+                            own[5],
                         ),
                         dtype=np.float64,
                     ),
@@ -767,7 +1140,7 @@ class BoxPushEnv(gym.Env):
             box_x = self.settings.target_x - self.settings.easy_box_distance
             box_y = self.settings.target_y
             return {
-                "car_x": car_x_behind_box(box_x, 0.0, 0.0),
+                "car_x": car_x_behind_box(box_x, 0.0, 0.0, self.geometry),
                 "car_y": box_y,
                 "car_yaw": 0.0,
                 "box_x": box_x,
@@ -793,7 +1166,7 @@ class BoxPushEnv(gym.Env):
         car_yaw = float(self.np_random.uniform(-0.3, 0.3))
         box_yaw = float(self.np_random.uniform(-0.12, 0.12))
         return {
-            "car_x": car_x_behind_box(box_x, car_yaw, box_yaw),
+            "car_x": car_x_behind_box(box_x, car_yaw, box_yaw, self.geometry),
             "car_y": box_y
             + float(
                 self.np_random.uniform(
@@ -806,6 +1179,125 @@ class BoxPushEnv(gym.Env):
             "box_y": box_y,
             "box_yaw": box_yaw,
         }
+
+    def _draw_hardware(self, seed):
+        """This episode's hardware: each mecanum motor's voltage gain and
+        friction, and the spinning lidar's starting angle.
+
+        They come from their own random stream, seeded like the episode, so
+        the starts and the lidar noise do not change when they are switched
+        on, and the same unit draws are scaled by whatever spread is set (runs
+        with different spreads stay comparable start by start).
+        """
+        if seed is not None or not hasattr(self, "_hardware_random"):
+            self._hardware_random = _hardware_rng(seed)
+            self._sensor_random = (
+                np.random.default_rng()
+                if seed is None
+                else np.random.default_rng([int(seed), SENSOR_STREAM])
+            )
+        gain_draw = self._hardware_random.uniform(-1.0, 1.0, size=4)
+        friction_draw = self._hardware_random.uniform(-1.0, 1.0, size=4)
+        head_draw = float(self._hardware_random.uniform())
+        if self.settings.vehicle == "mecanum":
+            self._wheel_gain = self.settings.motor_voltage_scale * (
+                1.0 + self.settings.motor_spread * gain_draw
+            )
+            self._wheel_friction = (
+                MECANUM_FRICTION_TORQUE
+                * self.settings.motor_friction_scale
+                * (1.0 + self.settings.motor_friction_spread * friction_draw)
+            )
+        self._lidar_held[:] = self.settings.lidar_max_range
+        self._lidar_head = head_draw if self.settings.lidar_scan_rate_hz > 0 else 0.0
+
+    def _wheel_speeds(self):
+        """Each wheel's speed (rad/s) from the chassis motion, with the cosine
+        and sine of the heading (mecanum robot)."""
+        x_dof, y_dof, yaw_dof = self._planar_dofs
+        yaw = float(self.data.qpos[self._planar_qpos[2]])
+        cos_yaw, sin_yaw = np.cos(yaw), np.sin(yaw)
+        world_vx = float(self.data.qvel[x_dof])
+        world_vy = float(self.data.qvel[y_dof])
+        turn_rate = float(self.data.qvel[yaw_dof])
+        forward = cos_yaw * world_vx + sin_yaw * world_vy
+        left = -sin_yaw * world_vx + cos_yaw * world_vy
+        wheel_speed = (
+            forward
+            + MECANUM_SIDE * left
+            + MECANUM_TURN * MECANUM_TURN_ARM * turn_rate
+        ) / MECANUM_WHEEL_RADIUS
+        return wheel_speed, cos_yaw, sin_yaw
+
+    def _run_speed_controller(self):
+        """One 2 ms update of the encoder motors' controller
+        (wheel_control = "speed"): each wheel's set point ramped toward the
+        one asked for, its speed from its encoder counts over the last 20 ms,
+        then its motor command by feedforward plus PI (see MECANUM_SPEED_*
+        above)."""
+        timestep = self.model.opt.timestep
+        largest_change = MECANUM_SPEED_RAMP / MECANUM_WHEEL_RADIUS * timestep
+        change = np.clip(
+            self._wheel_setpoints - self._wheel_ramped, -largest_change, largest_change
+        )
+        self._wheel_ramped = self._wheel_ramped + change
+        counts_per_radian = self.settings.encoder_counts_per_rev / (2.0 * np.pi)
+        counts = np.floor(self._wheel_angle * counts_per_radian)
+        self._encoder_history.append(counts)
+        window = len(self._encoder_history) - 1
+        estimate = (counts - self._encoder_history[0]) / (
+            counts_per_radian * window * timestep
+        )
+        setpoint = self._wheel_ramped
+        error = setpoint - estimate
+        feedforward = (
+            setpoint / MECANUM_NO_LOAD_SPEED
+            + MECANUM_SPEED_KS * np.sign(setpoint)
+            + MECANUM_SPEED_KA * change / timestep
+        )
+        integral = self._speed_integral + error * timestep
+        command = feedforward + MECANUM_SPEED_KP * error + MECANUM_SPEED_KI * integral
+        winding_up = (np.abs(command) > 1.0) & (np.sign(error) == np.sign(command))
+        self._speed_integral = np.where(winding_up, self._speed_integral, integral)
+        self._wheel_commands = np.clip(
+            feedforward
+            + MECANUM_SPEED_KP * error
+            + MECANUM_SPEED_KI * self._speed_integral,
+            -1.0,
+            1.0,
+        )
+
+    def _apply_wheel_forces(self):
+        """Set the chassis forces from the four TT motors (mecanum robot).
+
+        Each wheel turns at the speed the chassis motion implies, since its
+        floor roller cannot slip along its own axis. Its motor gives stall
+        torque x (gain x command - wheel speed / no-load speed), a DC motor
+        on a voltage with its back-EMF, less the gearbox friction. The wheel
+        passes that on as a push of torque / r along its rolling direction,
+        with the matching sideways push of its 45 degree roller, capped at
+        what the roller's grip allows. Called before every physics step.
+        """
+        x_dof, y_dof, yaw_dof = self._planar_dofs
+        wheel_speed, cos_yaw, sin_yaw = self._wheel_speeds()
+        torque = MECANUM_STALL_TORQUE * (
+            self._wheel_gain * self._wheel_commands
+            - wheel_speed / MECANUM_NO_LOAD_SPEED
+        ) - np.clip(
+            MECANUM_FRICTION_SLOPE * wheel_speed,
+            -self._wheel_friction,
+            self._wheel_friction,
+        )
+        push = np.clip(
+            torque / MECANUM_WHEEL_RADIUS,
+            -self._wheel_grip_limit,
+            self._wheel_grip_limit,
+        )
+        force_forward = float(push.sum())
+        force_left = float(MECANUM_SIDE @ push)
+        self.data.qfrc_applied[x_dof] = cos_yaw * force_forward - sin_yaw * force_left
+        self.data.qfrc_applied[y_dof] = sin_yaw * force_forward + cos_yaw * force_left
+        self.data.qfrc_applied[yaw_dof] = MECANUM_TURN_ARM * float(MECANUM_TURN @ push)
 
     def reset(self, seed=None, options=None):
         super().reset(seed=seed)
@@ -823,15 +1315,29 @@ class BoxPushEnv(gym.Env):
             if not np.all(np.isfinite(tuple(start.values()))):
                 raise ValueError("start_pose values must be finite.")
 
-        _set_free_pose(
-            self.model,
-            self.data,
-            "car_root",
-            start["car_x"],
-            start["car_y"],
-            CAR_START_HEIGHT,
-            start["car_yaw"],
-        )
+        if self.settings.vehicle == "mecanum":
+            self.data.qpos[self._planar_qpos] = (
+                start["car_x"], start["car_y"], start["car_yaw"]
+            )
+            self._wheel_commands[:] = 0.0
+            self._wheel_setpoints[:] = 0.0
+            self._wheel_ramped[:] = 0.0
+            self._wheel_angle[:] = 0.0
+            self._speed_integral[:] = 0.0
+            self._encoder_history.clear()
+            self._encoder_history.extend(
+                np.zeros(4) for _ in range(MECANUM_SPEED_WINDOW_STEPS + 1)
+            )
+        else:
+            _set_free_pose(
+                self.model,
+                self.data,
+                "car_root",
+                start["car_x"],
+                start["car_y"],
+                CAR_START_HEIGHT,
+                start["car_yaw"],
+            )
         _set_free_pose(
             self.model,
             self.data,
@@ -841,6 +1347,7 @@ class BoxPushEnv(gym.Env):
             BOX_START_HEIGHT,
             start["box_yaw"],
         )
+        self._draw_hardware(seed)
         mujoco.mj_forward(self.model, self.data)
         self.steps = 0
         self.success_steps = 0
@@ -877,13 +1384,28 @@ class BoxPushEnv(gym.Env):
         ):
             raise ValueError("Actions must be finite values in [-1, 1].")
 
-        throttle_limit = self.settings.throttle_limit
-        self.data.ctrl[self._drive_ids] = np.clip(
-            action[0], -throttle_limit, throttle_limit
-        )
-        self.data.ctrl[self._steer_ids] = action[1] * self._steer_limit
-        for _ in range(self.settings.frame_skip):
-            mujoco.mj_step(self.model, self.data)
+        if self.settings.vehicle == "mecanum" and self._speed_control:
+            self._wheel_setpoints = mecanum_wheel_commands(action) * (
+                MECANUM_SPEED_COMMAND_MAX / MECANUM_WHEEL_RADIUS
+            )
+            for _ in range(self.settings.frame_skip):
+                self._run_speed_controller()
+                self._apply_wheel_forces()
+                mujoco.mj_step(self.model, self.data)
+                self._wheel_angle += self._wheel_speeds()[0] * self.model.opt.timestep
+        elif self.settings.vehicle == "mecanum":
+            self._wheel_commands = mecanum_wheel_commands(action)
+            for _ in range(self.settings.frame_skip):
+                self._apply_wheel_forces()
+                mujoco.mj_step(self.model, self.data)
+        else:
+            throttle_limit = self.settings.throttle_limit
+            self.data.ctrl[self._drive_ids] = np.clip(
+                action[0], -throttle_limit, throttle_limit
+            )
+            self.data.ctrl[self._steer_ids] = action[1] * self._steer_limit
+            for _ in range(self.settings.frame_skip):
+                mujoco.mj_step(self.model, self.data)
         self.steps += 1
 
         car_position = self.data.xpos[self.car_id, :2].copy()
@@ -935,7 +1457,7 @@ class BoxPushEnv(gym.Env):
         # clear of the box.
         if (
             self.settings.leave_box_distance > 0
-            and car_box_distance - CONTACT_CENTRE_DISTANCE
+            and car_box_distance - self.geometry.contact_centre_distance
             > self.settings.leave_box_distance
         ):
             self._steps_away_from_box += 1
@@ -1053,7 +1575,17 @@ class BoxPushEnv(gym.Env):
             "physically_controlled": physically_controlled,
             "time": float(self.data.time),
         }
-        return self._observation(), float(reward), terminated, truncated, info
+        if self.settings.vehicle == "mecanum":
+            info["wheel_commands"] = self._wheel_commands.copy()
+            if self._speed_control:
+                info["wheel_setpoints"] = self._wheel_setpoints.copy()
+        return (
+            self._observation(self._lidar_rays_due()),
+            float(reward),
+            terminated,
+            truncated,
+            info,
+        )
 
 
 class ActionNoise(gym.ActionWrapper):
@@ -1121,7 +1653,7 @@ class ActionHistory(gym.Wrapper):
     Under a control delay the commands sent in the last few steps have not
     reached the wheels yet, and a policy that sees only the car's state cannot
     tell what is already on its way: delay-trained policies could only learn
-    a gentler throttle (README, control delay). make_environment puts this
+    a gentler throttle (docs/EXPERIMENTS.md, delay). make_environment puts this
     wrapper outside ActionLatency and ActionNoise, so it records each command
     as the policy sent it: [throttle, steering] one step ago, then two steps
     ago, and so on, all zero after reset (the latency queue also starts with
