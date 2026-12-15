@@ -58,6 +58,39 @@ START_GAP = -0.001
 # the environment's np_random (which drives LiDAR noise and start sampling).
 ACTION_NOISE_STREAM = 1
 
+# Critic-only observation values (BoxPushSettings.privileged_critic_inputs),
+# in order. Box angles use 4x the yaw: the square box looks the same every
+# 90 degrees.
+PRIVILEGED_INPUTS = (
+    "box_forward_of_car",
+    "box_left_of_car",
+    "sin_4x_box_yaw_from_car",
+    "cos_4x_box_yaw_from_car",
+    "box_x_from_target",
+    "box_y_from_target",
+    "sin_4x_box_yaw",
+    "cos_4x_box_yaw",
+    "box_velocity_x",
+    "box_velocity_y",
+    "box_yaw_rate",
+    "bumper_contact",
+    "box_fits_target_zone",
+    "success_hold_fraction",
+)
+
+
+def privileged_input_slice(settings):
+    """Index range of the critic-only values in the state observation.
+
+    They follow car state (7), LiDAR and target (2), and precede anything a
+    wrapper inserts before the time-left feature (ActionHistory), so the
+    range is the same with or without command history.
+    """
+    if not settings.privileged_critic_inputs:
+        return None
+    start = 7 + settings.lidar_num_rays + 2
+    return (start, start + len(PRIVILEGED_INPUTS))
+
 
 def car_x_behind_box(box_x, car_yaw, box_yaw):
     """Car x whose front is START_GAP from the box rear (negative overlaps)."""
@@ -169,6 +202,15 @@ class BoxPushSettings:
     # hiding it from policy and critic alike (the observation keeps its
     # shape). Training and evaluation must use the same value.
     observe_time_left: bool = True
+    # Reward analysis doc, "Toward 100% with no delay", option C: True adds
+    # PRIVILEGED_INPUTS values the simulator knows but the car does not (true
+    # box pose, box motion, bumper contact, zone fit and the success hold
+    # count) just before the time-left feature. They are for the critic only:
+    # box_push_policy.PrivilegedCriticPolicy zeroes them before the actor
+    # sees the observation, so the driving policy uses only what the car
+    # senses. Training, evaluation and the viewer must use the same value,
+    # since the observation's length changes.
+    privileged_critic_inputs: bool = False
     lidar_num_rays: int = LIDAR_NUM_RAYS
     lidar_max_range: float = 1.0
     lidar_noise_std: float = 0.002
@@ -397,13 +439,17 @@ class BoxPushEnv(gym.Env):
         self.action_space = gym.spaces.Box(
             low=-1.0, high=1.0, shape=(2,), dtype=np.float32
         )
-        # car (7) + LiDAR + target (2) + time remaining (1)
-        observation_size = 10 + settings.lidar_num_rays
+        # car (7) + LiDAR + target (2) [+ critic-only values] + time remaining (1)
+        privileged_size = (
+            len(PRIVILEGED_INPUTS) if settings.privileged_critic_inputs else 0
+        )
+        observation_size = 10 + settings.lidar_num_rays + privileged_size
         observation_low = np.concatenate(
             (
                 np.full(7, -np.inf, dtype=np.float32),
                 np.zeros(settings.lidar_num_rays, dtype=np.float32),
                 np.full(2, -np.inf, dtype=np.float32),
+                np.full(privileged_size, -np.inf, dtype=np.float32),
                 np.zeros(1, dtype=np.float32),
             )
         )
@@ -416,6 +462,7 @@ class BoxPushEnv(gym.Env):
                     dtype=np.float32,
                 ),
                 np.full(2, np.inf, dtype=np.float32),
+                np.full(privileged_size, np.inf, dtype=np.float32),
                 np.ones(1, dtype=np.float32),
             )
         )
@@ -623,11 +670,43 @@ class BoxPushEnv(gym.Env):
             return {"state": state, "image": self._camera_image()}
         return state
 
+    def _privileged_values(self, car_position, car_yaw):
+        """Critic-only values (PRIVILEGED_INPUTS), from the simulator's state."""
+        box_position = self.data.xpos[self.box_id, :2]
+        box_yaw = _yaw_from_quaternion(self.data.xquat[self.box_id])
+        offset = box_position - car_position[:2]
+        cos_yaw, sin_yaw = np.cos(car_yaw), np.sin(car_yaw)
+        box_velocity = self._body_velocity(self.box_id, local=False)
+        return np.array(
+            (
+                cos_yaw * offset[0] + sin_yaw * offset[1],
+                -sin_yaw * offset[0] + cos_yaw * offset[1],
+                np.sin(4.0 * (box_yaw - car_yaw)),
+                np.cos(4.0 * (box_yaw - car_yaw)),
+                box_position[0] - self.target[0],
+                box_position[1] - self.target[1],
+                np.sin(4.0 * box_yaw),
+                np.cos(4.0 * box_yaw),
+                box_velocity[3],
+                box_velocity[4],
+                box_velocity[2],
+                float(self._previous_bumper_contact),
+                float(self._box_fits_target_zone(box_position, box_yaw)),
+                self.success_steps / self.settings.success_hold_steps,
+            ),
+            dtype=np.float64,
+        )
+
     def _state_observation(self):
         car_position = self.data.xpos[self.car_id]
         car_yaw = _yaw_from_quaternion(self.data.xquat[self.car_id])
         car_velocity = self._body_velocity(self.car_id)
         lidar_ranges = self._lidar_scan(car_position, car_yaw)
+        privileged = (
+            self._privileged_values(car_position, car_yaw)
+            if self.settings.privileged_critic_inputs
+            else np.zeros(0, dtype=np.float64)
+        )
         return np.asarray(
             np.concatenate(
                 (
@@ -645,6 +724,7 @@ class BoxPushEnv(gym.Env):
                     ),
                     lidar_ranges,
                     self.target,
+                    privileged,
                     # Fraction of the episode left (1 at reset, 0 at the time
                     # limit). With gamma 0.999 the value of a state depends on
                     # how much step cost remains, which the policy cannot
@@ -1035,15 +1115,82 @@ class ActionLatency(gym.Wrapper):
         return self.env.step(delayed_action)
 
 
+class ActionHistory(gym.Wrapper):
+    """Add the last `history_steps` commands to the state observation.
+
+    Under a control delay the commands sent in the last few steps have not
+    reached the wheels yet, and a policy that sees only the car's state cannot
+    tell what is already on its way: delay-trained policies could only learn
+    a gentler throttle (README, control delay). make_environment puts this
+    wrapper outside ActionLatency and ActionNoise, so it records each command
+    as the policy sent it: [throttle, steering] one step ago, then two steps
+    ago, and so on, all zero after reset (the latency queue also starts with
+    zero no-ops). On a real car the controller knows what it sent, so the
+    values need no sensor. They go in just before the time-left feature, which
+    stays the last value of the state vector (box_push_policy.py relies on
+    that). Camera (dict) observations are not supported.
+    """
+
+    def __init__(self, env, history_steps):
+        super().__init__(env)
+        if int(history_steps) != history_steps or history_steps <= 0:
+            raise ValueError("Action history must be a positive number of steps.")
+        if not isinstance(env.observation_space, gym.spaces.Box):
+            raise ValueError("Action history supports vector observations only.")
+        self.history_steps = int(history_steps)
+        self._history = np.zeros(
+            (self.history_steps,) + env.action_space.shape, dtype=np.float32
+        )
+        base = env.observation_space
+        # Index of the time-left feature in the base vector; the history goes
+        # in front of it.
+        self.insert_at = base.shape[0] - 1
+        self.observation_space = gym.spaces.Box(
+            low=self._with_history(
+                base.low, np.tile(env.action_space.low, self.history_steps)
+            ),
+            high=self._with_history(
+                base.high, np.tile(env.action_space.high, self.history_steps)
+            ),
+            dtype=np.float32,
+        )
+
+    def _with_history(self, state, history):
+        return np.concatenate(
+            (state[: self.insert_at], history, state[self.insert_at :])
+        ).astype(np.float32)
+
+    def reset(self, *, seed=None, options=None):
+        self._history[:] = 0.0
+        observation, info = self.env.reset(seed=seed, options=options)
+        return self._with_history(observation, self._history.reshape(-1)), info
+
+    def step(self, action):
+        command = np.array(action, dtype=np.float32)
+        observation, reward, terminated, truncated, info = self.env.step(command)
+        self._history = np.roll(self._history, 1, axis=0)
+        self._history[0] = command
+        return (
+            self._with_history(observation, self._history.reshape(-1)),
+            reward,
+            terminated,
+            truncated,
+            info,
+        )
+
+
 def make_environment(
     settings=BoxPushSettings(),
     latency_steps=0,
     action_noise_std=0.0,
     noise_seed=None,
+    action_history_steps=0,
 ):
     env = BoxPushEnv(settings)
     if action_noise_std:
         env = ActionNoise(env, action_noise_std, seed=noise_seed)
     if latency_steps:
         env = ActionLatency(env, latency_steps)
+    if action_history_steps:
+        env = ActionHistory(env, action_history_steps)
     return env

@@ -14,8 +14,9 @@ from stable_baselines3.common.callbacks import (
 from stable_baselines3.common.monitor import Monitor
 from stable_baselines3.common.vec_env import SubprocVecEnv
 
-from box_push import BoxPushSettings, make_environment
+from box_push import BoxPushSettings, make_environment, privileged_input_slice
 from box_push_policy import (
+    PrivilegedCriticPolicy,
     TimeHiddenActorMultiInputPolicy,
     TimeHiddenActorPolicy,
 )
@@ -24,12 +25,13 @@ DEFAULTS = BoxPushSettings()
 
 
 def make_env(rank, settings, monitor_dir, latency_steps, action_noise_std,
-             append_monitor=False):
+             append_monitor=False, action_history_steps=0):
     def initialize():
         env = make_environment(
             settings,
             latency_steps=latency_steps,
             action_noise_std=action_noise_std,
+            action_history_steps=action_history_steps,
         )
         filename = monitor_dir / f"worker_{rank}"
         # A resumed run appends to the episode log it continues: Monitor's
@@ -43,19 +45,109 @@ def make_env(rank, settings, monitor_dir, latency_steps, action_noise_std,
 
 def make_vector_env(
     num_envs, settings, monitor_dir, latency_steps, action_noise_std,
-    append_monitor=False,
+    append_monitor=False, action_history_steps=0,
 ):
     monitor_dir.mkdir(parents=True, exist_ok=True)
     return SubprocVecEnv(
         [
             make_env(
                 rank, settings, monitor_dir, latency_steps, action_noise_std,
-                append_monitor,
+                append_monitor, action_history_steps,
             )
             for rank in range(num_envs)
         ],
         start_method="spawn",
     )
+
+
+# First layers of the MlpPolicy actor and critic: the only weights that see
+# the observation directly (its features extractor just flattens).
+FIRST_LAYER_KEYS = (
+    "mlp_extractor.policy_net.0.weight",
+    "mlp_extractor.value_net.0.weight",
+)
+
+
+def add_action_history_inputs(source_path, destination_path, observation_space):
+    """Save a copy of a model that also takes ActionHistory's inputs.
+
+    The copy's first actor and critic layers get a zero weight for each new
+    input, inserted where ActionHistory puts the history (in front of the
+    last, time-left, feature), so the copy acts and values states exactly as
+    the source does until training changes those weights. The optimizer's
+    running moments get zeros in the same places, and everything else (step
+    count, other weights, the rest of the optimizer state) is copied
+    unchanged, so the copy continues like a plain resume of the source.
+    Returns the largest difference between the two models' action means and
+    values on random observations, which should be about 1e-7.
+    """
+    source = PPO.load(str(source_path), device="cpu")
+    model = PPO.load(str(source_path), device="cpu")
+    old_size = model.observation_space.shape[0]
+    added = observation_space.shape[0] - old_size
+    if len(observation_space.shape) != 1 or added <= 0:
+        raise ValueError(
+            f"Cannot widen a {model.observation_space.shape} observation to "
+            f"{observation_space.shape}."
+        )
+    insert_at = old_size - 1
+    names = [name for name, _ in model.policy.named_parameters()]
+    policy_state = model.policy.state_dict()
+    optimizer_state = model.policy.optimizer.state_dict()
+
+    def widen(tensor):
+        widened = torch.zeros(
+            (tensor.shape[0], tensor.shape[1] + added), dtype=tensor.dtype
+        )
+        widened[:, :insert_at] = tensor[:, :insert_at]
+        widened[:, insert_at + added :] = tensor[:, insert_at:]
+        return widened
+
+    for key in FIRST_LAYER_KEYS:
+        if key not in policy_state or policy_state[key].shape[1] != old_size:
+            raise ValueError(
+                f"{source_path} is not an MlpPolicy model with {key} reading "
+                f"the {old_size}-value observation."
+            )
+        policy_state[key] = widen(policy_state[key])
+        moments = optimizer_state["state"].get(names.index(key), {})
+        for moment in ("exp_avg", "exp_avg_sq"):
+            if moment in moments:
+                moments[moment] = widen(moments[moment])
+    model.observation_space = observation_space
+    model._setup_model()
+    model.policy.load_state_dict(policy_state)
+    model.policy.optimizer.load_state_dict(optimizer_state)
+
+    generator = torch.Generator().manual_seed(0)
+    old_observations = torch.randn((256, old_size), generator=generator)
+    history = torch.rand((256, added), generator=generator) * 2 - 1
+    new_observations = torch.cat(
+        (
+            old_observations[:, :insert_at],
+            history,
+            old_observations[:, insert_at:],
+        ),
+        dim=1,
+    )
+    with torch.no_grad():
+        difference = max(
+            float(
+                (
+                    source.policy.get_distribution(old_observations).distribution.mean
+                    - model.policy.get_distribution(new_observations).distribution.mean
+                ).abs().max()
+            ),
+            float(
+                (
+                    source.policy.predict_values(old_observations)
+                    - model.policy.predict_values(new_observations)
+                ).abs().max()
+            ),
+        )
+    destination_path.parent.mkdir(parents=True, exist_ok=True)
+    model.save(str(destination_path))
+    return difference
 
 
 def load_history(history_path, resume_at):
@@ -106,13 +198,15 @@ class ValidationCallback(BaseCallback):
     """
 
     def __init__(self, every, num_starts, settings, latency_steps,
-                 action_noise_std, best_path, history_path, resume_at=None):
+                 action_noise_std, best_path, history_path, resume_at=None,
+                 action_history_steps=0):
         super().__init__()
         self.every = every
         self.num_starts = num_starts
         self.settings = settings
         self.latency_steps = latency_steps
         self.action_noise_std = action_noise_std
+        self.action_history_steps = action_history_steps
         self.best_path = best_path
         self.history_path = history_path
         self.history, dropped = load_history(history_path, resume_at)
@@ -163,6 +257,7 @@ class ValidationCallback(BaseCallback):
                 latency_steps=self.latency_steps,
                 action_noise_std=self.action_noise_std,
                 noise_seed=seed,
+                action_history_steps=self.action_history_steps,
             )
             observation, _ = env.reset(seed=seed)
             episode_return, done = 0.0, False
@@ -405,6 +500,71 @@ class ActionNoiseCapCallback(BaseCallback):
         self._clamp()
 
 
+class FreezeActorCallback(BaseCallback):
+    """Train only the critic until `steps` training steps.
+
+    A model from teach_box_push.py arrives with an actor taught by imitation
+    and an untrained critic. PPO's first updates would follow advantages made
+    of that critic's noise and could undo what the actor learned (reward
+    analysis doc, "Toward 100% with no delay", pilot). Until `steps`, the
+    actor's weights and its noise level get no updates, and the critic's
+    targets use `gae_lambda` (1.0: the rewards actually collected to the end
+    of each rollout, which teach a new critic faster than its own estimates
+    do). From the first rollout that starts at or past `steps`, everything
+    trains, with the run's own GAE lambda.
+    """
+
+    def __init__(self, steps, gae_lambda):
+        super().__init__()
+        self.steps = steps
+        self.gae_lambda = gae_lambda
+        self.frozen = False
+        self.released_at = None
+        self._run_gae_lambda = None
+
+    def _actor_parameters(self):
+        policy = self.model.policy
+        parameters = [
+            policy.log_std,
+            *policy.action_net.parameters(),
+            *policy.mlp_extractor.policy_net.parameters(),
+        ]
+        if not policy.share_features_extractor:
+            parameters += list(policy.pi_features_extractor.parameters())
+        return parameters
+
+    def _set_frozen(self, frozen):
+        for parameter in self._actor_parameters():
+            parameter.requires_grad_(not frozen)
+        gae_lambda = self.gae_lambda if frozen else self._run_gae_lambda
+        self.model.gae_lambda = gae_lambda
+        self.model.rollout_buffer.gae_lambda = gae_lambda
+        self.frozen = frozen
+
+    def _on_training_start(self):
+        self._run_gae_lambda = self.model.gae_lambda
+        if self.model.num_timesteps < self.steps:
+            self._set_frozen(True)
+            print(
+                f"Actor frozen until {self.steps} steps; critic targets use "
+                f"GAE lambda {self.gae_lambda} until then",
+                flush=True,
+            )
+
+    def _on_rollout_start(self):
+        if self.frozen and self.model.num_timesteps >= self.steps:
+            self._set_frozen(False)
+            self.released_at = int(self.model.num_timesteps)
+            print(f"Actor released at {self.released_at} steps", flush=True)
+
+    def _on_step(self):
+        return True
+
+    def _on_training_end(self):
+        if self.frozen:
+            self._set_frozen(False)
+
+
 def main():
     parser = argparse.ArgumentParser(
         description="Train PPO on the configurable MuJoCo box-pushing environment."
@@ -565,6 +725,36 @@ def main():
         ),
     )
     parser.add_argument(
+        "--privileged-critic",
+        action="store_true",
+        help=(
+            "Add values only the simulator knows (true box pose, contact, "
+            "success hold count; box_push.PRIVILEGED_INPUTS) to the "
+            "observation for the critic, hidden from the actor by "
+            "box_push_policy.PrivilegedCriticPolicy (reward analysis doc, "
+            "'Toward 100%% with no delay', option C). For models from "
+            "teach_box_push.py. Evaluate and watch the model with "
+            "--privileged-critic too."
+        ),
+    )
+    parser.add_argument(
+        "--freeze-actor-steps",
+        type=int,
+        default=0,
+        help=(
+            "Train only the critic until this many steps "
+            "(FreezeActorCallback), for a --resume-from model whose actor "
+            "was taught by teach_box_push.py and whose critic is untrained. "
+            "0 trains both from the start."
+        ),
+    )
+    parser.add_argument(
+        "--freeze-actor-gae-lambda",
+        type=float,
+        default=1.0,
+        help="GAE lambda of the critic's targets while the actor is frozen.",
+    )
+    parser.add_argument(
         "--lr-schedule",
         choices=("linear", "constant"),
         default="linear",
@@ -614,6 +804,20 @@ def main():
     parser.add_argument("--max-steps", type=int, default=DEFAULTS.max_steps)
     parser.add_argument("--frame-skip", type=int, default=DEFAULTS.frame_skip)
     parser.add_argument("--latency-steps", type=int, default=0)
+    parser.add_argument(
+        "--action-history",
+        type=int,
+        default=0,
+        help=(
+            "Add the last N commands (throttle, steering), as the policy sent "
+            "them, to the observation (box_push.ActionHistory), so that under "
+            "a control delay it can see what is still on its way; N x 10 ms "
+            "should cover the largest delay. A --resume-from checkpoint "
+            "trained without them is widened first: the new inputs start with "
+            "zero weight, so training starts from exactly the old policy. "
+            "Evaluate and watch the model with the same value. 0 = off."
+        ),
+    )
     parser.add_argument("--noise-std", type=float, default=0.0)
     parser.add_argument("--box-mass-scale", type=float, default=DEFAULTS.box_mass_scale)
     parser.add_argument("--friction-scale", type=float, default=DEFAULTS.friction_scale)
@@ -682,6 +886,10 @@ def main():
         parser.error("--seed must be between 0 and 2^32 - 1.")
     if args.latency_steps < 0 or args.noise_std < 0:
         parser.error("Latency and noise settings must be non-negative.")
+    if args.action_history < 0:
+        parser.error("--action-history must be 0 (off) or positive.")
+    if args.action_history and args.camera:
+        parser.error("--action-history supports vector observations only, not --camera.")
     if not all(
         math.isfinite(value)
         for value in (args.target_x, args.target_y, args.noise_std)
@@ -752,6 +960,17 @@ def main():
             )
     if args.resume_from is not None and not args.resume_from.is_file():
         parser.error(f"--resume-from file not found: {args.resume_from}")
+    if args.privileged_critic and (
+        args.camera or args.action_history or args.hide_time_from_actor
+    ):
+        parser.error(
+            "--privileged-critic supports vector observations without "
+            "--action-history or --hide-time-from-actor."
+        )
+    if args.freeze_actor_steps < 0 or args.freeze_actor_steps >= args.timesteps:
+        parser.error("--freeze-actor-steps must be 0 or below --timesteps.")
+    if not 0 < args.freeze_actor_gae_lambda <= 1:
+        parser.error("--freeze-actor-gae-lambda must be in (0, 1].")
 
     run_dir = args.log_dir / f"seed_{args.seed}"
     tensorboard_dir = run_dir / "tensorboard"
@@ -783,6 +1002,7 @@ def main():
         "box_progress_reward_scale": args.box_progress_reward_scale,
         "observe_time_left": not args.hide_time_left,
         "throttle_limit": args.throttle_limit,
+        "privileged_critic_inputs": args.privileged_critic,
     }
     # Settings for the training environments only; validation keeps the
     # randomized settings without them.
@@ -824,6 +1044,13 @@ def main():
         "verbose": 1,
         "tensorboard_log": str(tensorboard_dir),
     }
+    if args.privileged_critic:
+        ppo_kwargs["policy"] = PrivilegedCriticPolicy
+        ppo_kwargs["policy_kwargs"] = {
+            "privileged_inputs": privileged_input_slice(
+                BoxPushSettings(**seed_settings)
+            )
+        }
 
     # Periodic snapshots, so a run stopped partway (e.g. out of memory) still
     # leaves a policy to evaluate. CheckpointCallback counts calls, and each
@@ -849,6 +1076,7 @@ def main():
     env = None
     easy_actual_timesteps = 0
     resumed_at_timesteps = None
+    widened_start = None
     rollout_size = ppo_kwargs["n_steps"] * args.num_envs
     if args.resume_from is not None:
         # The step count alone tells where the checkpoint is: PPO collects
@@ -886,6 +1114,7 @@ def main():
                 run_dir / "easy" / "monitor",
                 args.latency_steps,
                 args.noise_std,
+                action_history_steps=args.action_history,
             )
             model = PPO(
                 env=env,
@@ -930,13 +1159,53 @@ def main():
             args.latency_steps,
             args.noise_std,
             append_monitor=args.resume_from is not None,
+            action_history_steps=args.action_history,
         )
         if args.resume_from is not None:
+            resume_path = args.resume_from
+            source_shape = PPO.load(
+                str(args.resume_from), device="cpu"
+            ).observation_space.shape
+            if args.action_history and source_shape != env.observation_space.shape:
+                # A checkpoint trained without the history: resume from a
+                # copy whose new inputs start with zero weight.
+                history_size = args.action_history * env.action_space.shape[0]
+                if source_shape[0] + history_size != env.observation_space.shape[0]:
+                    raise ValueError(
+                        f"{args.resume_from} reads {source_shape[0]} inputs; "
+                        f"with {args.action_history} history steps it would "
+                        f"need {env.observation_space.shape[0] - history_size}."
+                    )
+                widened_start = run_dir / f"{args.output.stem}_widened_start.zip"
+                widening_difference = add_action_history_inputs(
+                    args.resume_from, widened_start, env.observation_space
+                )
+                print(
+                    f"Widened {args.resume_from} from {source_shape[0]} to "
+                    f"{env.observation_space.shape[0]} inputs -> {widened_start} "
+                    f"(largest output change {widening_difference:.1e})",
+                    flush=True,
+                )
+                if widening_difference > 1e-5:
+                    raise RuntimeError(
+                        "The widened model does not reproduce the checkpoint."
+                    )
+                resume_path = widened_start
             model = PPO.load(
-                str(args.resume_from),
+                str(resume_path),
                 env=env,
                 tensorboard_log=ppo_kwargs["tensorboard_log"],
             )
+            if args.privileged_critic and not isinstance(
+                model.policy, PrivilegedCriticPolicy
+            ):
+                # Any other policy would let the actor read the critic-only
+                # values.
+                raise ValueError(
+                    f"{args.resume_from} has a {type(model.policy).__name__}; "
+                    "--privileged-critic needs a PrivilegedCriticPolicy model "
+                    "(teach_box_push.py)."
+                )
             # load() reseeds the environments and action sampling from the
             # seed saved in the checkpoint. Reseed from --seed: the same value
             # for a plain resume, and branches resumed from one checkpoint
@@ -989,6 +1258,12 @@ def main():
                 ),
             )
             callbacks.append(noise_cap_callback)
+        freeze_actor_callback = None
+        if args.freeze_actor_steps:
+            freeze_actor_callback = FreezeActorCallback(
+                args.freeze_actor_steps, args.freeze_actor_gae_lambda
+            )
+            callbacks.append(freeze_actor_callback)
         if args.validate_every:
             validation_callback = ValidationCallback(
                 args.validate_every,
@@ -999,6 +1274,7 @@ def main():
                 best_path,
                 run_dir / "validation.json",
                 resume_at=resumed_at_timesteps,
+                action_history_steps=args.action_history,
             )
             callbacks.append(validation_callback)
         if args.stop_at_steps:
@@ -1032,6 +1308,11 @@ def main():
                         None if args.resume_from is None else str(args.resume_from)
                     ),
                     "resumed_at_timesteps": resumed_at_timesteps,
+                    # The zero-weight copy training actually started from,
+                    # when --action-history widened the checkpoint.
+                    "widened_start": (
+                        None if widened_start is None else str(widened_start)
+                    ),
                     "lr_schedule": args.lr_schedule,
                     "validate_every": args.validate_every,
                     "validation_starts": args.validation_starts,
@@ -1052,6 +1333,7 @@ def main():
                     "max_steps": args.max_steps,
                     "max_box_speed": args.max_box_speed,
                     "action_latency_steps": args.latency_steps,
+                    "action_history_steps": args.action_history,
                     "action_noise_std": args.noise_std,
                     "box_mass_scale": args.box_mass_scale,
                     "friction_scale": args.friction_scale,
@@ -1146,6 +1428,14 @@ def main():
                         for value in model.policy.log_std.detach().exp()
                     ],
                     "stop_at_steps": args.stop_at_steps,
+                    "privileged_critic": args.privileged_critic,
+                    "freeze_actor_steps": args.freeze_actor_steps,
+                    "freeze_actor_gae_lambda": args.freeze_actor_gae_lambda,
+                    "actor_released_at": (
+                        freeze_actor_callback.released_at
+                        if freeze_actor_callback
+                        else None
+                    ),
                     "tensorboard_run_dir": model.logger.dir,
                     # Every environment setting of the randomized stage,
                     # including any not exposed on the command line.

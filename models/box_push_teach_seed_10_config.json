@@ -1,0 +1,793 @@
+{
+  "seed": 10,
+  "method": "DAgger from box_push_teacher.py (reward analysis doc, 'Toward 100% with no delay')",
+  "arguments": {
+    "seed": 10,
+    "output": "C:\\Users\\artgu\\OneDrive\\Documents\\Desktop\\car-pole\\models\\box_push_teach_seed_10.zip",
+    "log_dir": "C:\\Users\\artgu\\OneDrive\\Documents\\Desktop\\car-pole\\runs\\box_push_teach",
+    "iterations": 8,
+    "teacher_episodes": 400,
+    "episodes": 240,
+    "collect_noise": 0.05,
+    "stride": 2,
+    "workers": 4,
+    "train_steps": 4000,
+    "batch_size": 1024,
+    "learning_rate": 0.001,
+    "lr_decay": 0.75,
+    "min_learning_rate": 0.0001,
+    "throttle_weight": 4.0,
+    "action_std": 0.05,
+    "check_episodes": 300,
+    "torch_threads": 4
+  },
+  "teacher": {
+    "AIM_LATERAL": 0.03,
+    "ANGLE_TOLERANCE": 0.3,
+    "APPROACH_THROTTLE": 0.25,
+    "BOX_HALF_SIZE": 0.075,
+    "BUMPER_FRONT_EXTENT": 0.092,
+    "BUMPER_HALF_WIDTH": 0.065,
+    "CENTRING_GAIN": 12.0,
+    "CONTACT_CENTRE_DISTANCE": 0.16699999999999998,
+    "CONTACT_GAP": 0.02,
+    "FINAL_PUSH_THROTTLE": 0.18,
+    "HEADING_GAIN": 2.0,
+    "KEEP_FACE_ANGLE": 1.0471975511965976,
+    "LATERAL_TOLERANCE": 0.03,
+    "LOOKAHEAD": 0.15,
+    "MAX_BACKOFF_GAP": 0.19,
+    "PUSH_THROTTLE": 0.24,
+    "REVERSE_THROTTLE": -0.3,
+    "STEER_LIMIT": 0.55,
+    "WHEELBASE": 0.105
+  },
+  "policy": "box_push_policy.PrivilegedCriticPolicy",
+  "policy_kwargs": {
+    "net_arch": {
+      "pi": [
+        256,
+        256
+      ],
+      "vf": [
+        256,
+        256
+      ]
+    },
+    "activation_fn": "ReLU",
+    "log_std_init": -2.995732273553991,
+    "privileged_inputs": [
+      41,
+      55
+    ]
+  },
+  "privileged_inputs": [
+    "box_forward_of_car",
+    "box_left_of_car",
+    "sin_4x_box_yaw_from_car",
+    "cos_4x_box_yaw_from_car",
+    "box_x_from_target",
+    "box_y_from_target",
+    "sin_4x_box_yaw",
+    "cos_4x_box_yaw",
+    "box_velocity_x",
+    "box_velocity_y",
+    "box_yaw_rate",
+    "bumper_contact",
+    "box_fits_target_zone",
+    "success_hold_fraction"
+  ],
+  "collection_seed_base": 60000000,
+  "check_seed_base": 40000000,
+  "rounds": [
+    {
+      "episodes": 400,
+      "success_noise_free": 1.0,
+      "success_with_noise": 1.0,
+      "median_success_time_s": 6.01499999999956,
+      "label_shares": {
+        "stop": 0.08495187455382419,
+        "reverse": 0.10690167310800942,
+        "approach": 0.13059925001435968,
+        "push": 0.6775472023238067
+      },
+      "round": 0,
+      "driver": "teacher",
+      "new_samples": 121869,
+      "samples": 121869,
+      "learning_rate": 0.001,
+      "train_loss": 0.004051949492131826,
+      "collect_seconds": 58.8,
+      "train_seconds": 19.5,
+      "checkpoint": "C:\\Users\\artgu\\OneDrive\\Documents\\Desktop\\car-pole\\runs\\box_push_teach\\seed_10\\checkpoints\\box_push_teach_seed_10_round_0.zip"
+    },
+    {
+      "episodes": 240,
+      "success_noise_free": 0.8916666666666667,
+      "success_with_noise": 0.8833333333333333,
+      "median_success_time_s": 5.789999999999584,
+      "label_shares": {
+        "stop": 0.03654252415200931,
+        "reverse": 0.18594080087350756,
+        "approach": 0.19779724180493247,
+        "push": 0.5797194331695507
+      },
+      "throttle_direction_agreement": 0.7968849275861455,
+      "mean_absolute_error": [
+        0.14608741079025236,
+        0.2750853526263292
+      ],
+      "round": 1,
+      "driver": "student",
+      "new_samples": 84258,
+      "samples": 206127,
+      "learning_rate": 0.00075,
+      "train_loss": 0.021971387481316926,
+      "collect_seconds": 45.7,
+      "train_seconds": 20.4,
+      "checkpoint": "C:\\Users\\artgu\\OneDrive\\Documents\\Desktop\\car-pole\\runs\\box_push_teach\\seed_10\\checkpoints\\box_push_teach_seed_10_round_1.zip"
+    },
+    {
+      "episodes": 240,
+      "success_noise_free": 0.8916666666666667,
+      "success_with_noise": 0.9166666666666666,
+      "median_success_time_s": 6.5699999999994985,
+      "label_shares": {
+        "stop": 0.006387953505543311,
+        "reverse": 0.15060355532683722,
+        "approach": 0.13400158859789454,
+        "push": 0.7090069025697249
+      },
+      "throttle_direction_agreement": 0.9248428746523094,
+      "mean_absolute_error": [
+        0.061116780375709945,
+        0.20521324173501204
+      ],
+      "round": 2,
+      "driver": "student",
+      "new_samples": 89387,
+      "samples": 295514,
+      "learning_rate": 0.0005625000000000001,
+      "train_loss": 0.024837459842674433,
+      "collect_seconds": 55.1,
+      "train_seconds": 20.7,
+      "checkpoint": "C:\\Users\\artgu\\OneDrive\\Documents\\Desktop\\car-pole\\runs\\box_push_teach\\seed_10\\checkpoints\\box_push_teach_seed_10_round_2.zip"
+    },
+    {
+      "episodes": 240,
+      "success_noise_free": 0.85,
+      "success_with_noise": 0.9333333333333333,
+      "median_success_time_s": 6.09999999999955,
+      "label_shares": {
+        "stop": 0.03857414808465161,
+        "reverse": 0.1448005610785176,
+        "approach": 0.12694401460585347,
+        "push": 0.6896812762309773
+      },
+      "throttle_direction_agreement": 0.908956728546683,
+      "mean_absolute_error": [
+        0.06605851288695443,
+        0.21491070289565253
+      ],
+      "round": 3,
+      "driver": "student",
+      "new_samples": 89827,
+      "samples": 385341,
+      "learning_rate": 0.000421875,
+      "train_loss": 0.02751710865646601,
+      "collect_seconds": 48.8,
+      "train_seconds": 15.0,
+      "checkpoint": "C:\\Users\\artgu\\OneDrive\\Documents\\Desktop\\car-pole\\runs\\box_push_teach\\seed_10\\checkpoints\\box_push_teach_seed_10_round_3.zip"
+    },
+    {
+      "episodes": 240,
+      "success_noise_free": 0.8583333333333333,
+      "success_with_noise": 0.925,
+      "median_success_time_s": 5.8799999999995745,
+      "label_shares": {
+        "stop": 0.03440136430886688,
+        "reverse": 0.14697943372146866,
+        "approach": 0.1154580260438431,
+        "push": 0.7031611759258214
+      },
+      "throttle_direction_agreement": 0.8898287845397524,
+      "mean_absolute_error": [
+        0.06996250016113117,
+        0.1742823734864895
+      ],
+      "round": 4,
+      "driver": "student",
+      "new_samples": 88543,
+      "samples": 473884,
+      "learning_rate": 0.00031640625,
+      "train_loss": 0.028367316904477774,
+      "collect_seconds": 42.3,
+      "train_seconds": 14.8,
+      "checkpoint": "C:\\Users\\artgu\\OneDrive\\Documents\\Desktop\\car-pole\\runs\\box_push_teach\\seed_10\\checkpoints\\box_push_teach_seed_10_round_4.zip"
+    },
+    {
+      "episodes": 240,
+      "success_noise_free": 0.925,
+      "success_with_noise": 0.9,
+      "median_success_time_s": 6.329999999999525,
+      "label_shares": {
+        "stop": 0.025049336203803372,
+        "reverse": 0.16192366343738787,
+        "approach": 0.12127735916756369,
+        "push": 0.691749641191245
+      },
+      "throttle_direction_agreement": 0.8796645349489509,
+      "mean_absolute_error": [
+        0.06848299828141163,
+        0.17482452203537746
+      ],
+      "round": 5,
+      "driver": "student",
+      "new_samples": 89184,
+      "samples": 563068,
+      "learning_rate": 0.0002373046875,
+      "train_loss": 0.029353206125088037,
+      "collect_seconds": 42.6,
+      "train_seconds": 15.0,
+      "checkpoint": "C:\\Users\\artgu\\OneDrive\\Documents\\Desktop\\car-pole\\runs\\box_push_teach\\seed_10\\checkpoints\\box_push_teach_seed_10_round_5.zip"
+    },
+    {
+      "episodes": 240,
+      "success_noise_free": 0.8833333333333333,
+      "success_with_noise": 0.95,
+      "median_success_time_s": 6.459999999999511,
+      "label_shares": {
+        "stop": 0.02682270678910746,
+        "reverse": 0.12889201675425951,
+        "approach": 0.11767710591734111,
+        "push": 0.7266081705392919
+      },
+      "throttle_direction_agreement": 0.9194656792030623,
+      "mean_absolute_error": [
+        0.0570052929635837,
+        0.16479176239701818
+      ],
+      "round": 6,
+      "driver": "student",
+      "new_samples": 88097,
+      "samples": 651165,
+      "learning_rate": 0.000177978515625,
+      "train_loss": 0.029560902728699146,
+      "collect_seconds": 43.9,
+      "train_seconds": 15.1,
+      "checkpoint": "C:\\Users\\artgu\\OneDrive\\Documents\\Desktop\\car-pole\\runs\\box_push_teach\\seed_10\\checkpoints\\box_push_teach_seed_10_round_6.zip"
+    },
+    {
+      "episodes": 240,
+      "success_noise_free": 0.8833333333333333,
+      "success_with_noise": 0.95,
+      "median_success_time_s": 6.499999999999506,
+      "label_shares": {
+        "stop": 0.050899028635726914,
+        "reverse": 0.1348772590534365,
+        "approach": 0.10921533056238088,
+        "push": 0.7050083817484557
+      },
+      "throttle_direction_agreement": 0.8944136485050407,
+      "mean_absolute_error": [
+        0.05997131304943559,
+        0.1543579217606889
+      ],
+      "round": 7,
+      "driver": "student",
+      "new_samples": 87094,
+      "samples": 738259,
+      "learning_rate": 0.00013348388671875,
+      "train_loss": 0.029837125525809825,
+      "collect_seconds": 43.0,
+      "train_seconds": 14.9,
+      "checkpoint": "C:\\Users\\artgu\\OneDrive\\Documents\\Desktop\\car-pole\\runs\\box_push_teach\\seed_10\\checkpoints\\box_push_teach_seed_10_round_7.zip"
+    },
+    {
+      "episodes": 240,
+      "success_noise_free": 0.8583333333333333,
+      "success_with_noise": 0.9166666666666666,
+      "median_success_time_s": 5.949999999999567,
+      "label_shares": {
+        "stop": 0.04178139067348455,
+        "reverse": 0.151523097766706,
+        "approach": 0.11030986407936716,
+        "push": 0.6963856474804423
+      },
+      "throttle_direction_agreement": 0.8794387108059649,
+      "mean_absolute_error": [
+        0.07088715026803487,
+        0.17577890304735921
+      ],
+      "round": 8,
+      "driver": "student",
+      "new_samples": 91524,
+      "samples": 829783,
+      "learning_rate": 0.0001001129150390625,
+      "train_loss": 0.03130194356665015,
+      "collect_seconds": 44.3,
+      "train_seconds": 15.0,
+      "checkpoint": "C:\\Users\\artgu\\OneDrive\\Documents\\Desktop\\car-pole\\runs\\box_push_teach\\seed_10\\checkpoints\\box_push_teach_seed_10_round_8.zip"
+    }
+  ],
+  "check_episodes": 300,
+  "check_success_rate": 0.9033333333333333,
+  "check_median_success_time_s": 6.2699999999995315,
+  "check_misses": [
+    {
+      "seed": 40100016,
+      "start": {
+        "car_x": 0.2265577304606427,
+        "car_y": 0.12848953415388878,
+        "car_yaw": -0.22091548154482743,
+        "box_x": 0.40971262063026104,
+        "box_y": 0.08267401034647223,
+        "box_yaw": -0.07123289697276905
+      },
+      "box": [
+        0.586152685240257,
+        0.0011312427333087665
+      ]
+    },
+    {
+      "seed": 40100039,
+      "start": {
+        "car_x": 0.3760311147154015,
+        "car_y": -0.09877593347777044,
+        "car_yaw": 0.29189837985653827,
+        "box_x": 0.5647031158662816,
+        "box_y": -0.05530697559203093,
+        "box_yaw": -0.11118437941810676
+      },
+      "box": [
+        0.5647044392679,
+        -0.0553065625815551
+      ]
+    },
+    {
+      "seed": 40100043,
+      "start": {
+        "car_x": 0.07195951299629993,
+        "car_y": 0.09455279546541392,
+        "car_yaw": 0.1003480816255854,
+        "box_x": 0.24723888908924718,
+        "box_y": 0.08979852208052269,
+        "box_yaw": 0.04405814174336306
+      },
+      "box": [
+        0.5906887936511779,
+        -0.012262335571142343
+      ]
+    },
+    {
+      "seed": 40100063,
+      "start": {
+        "car_x": 0.25024570613806274,
+        "car_y": -0.04031354300405637,
+        "car_yaw": -0.04991727204900681,
+        "box_x": 0.41960595497220926,
+        "box_y": -0.0683646820102729,
+        "box_yaw": -0.003092378424173925
+      },
+      "box": [
+        0.5699735577339635,
+        -0.029804310356048917
+      ]
+    },
+    {
+      "seed": 40100066,
+      "start": {
+        "car_x": 0.16880774479231628,
+        "car_y": 0.09557292426965613,
+        "car_yaw": -0.0371940062697822,
+        "box_x": 0.33775416132360186,
+        "box_y": 0.05776694035836627,
+        "box_yaw": 0.007938154298464367
+      },
+      "box": [
+        0.4022923689357407,
+        0.013547608727740563
+      ]
+    },
+    {
+      "seed": 40100080,
+      "start": {
+        "car_x": 0.38400095182286914,
+        "car_y": -0.04260886547124212,
+        "car_yaw": -0.1941320662481952,
+        "box_x": 0.5619303359558186,
+        "box_y": -0.09019594153293103,
+        "box_yaw": -0.015021204273371822
+      },
+      "box": [
+        0.5837050873856185,
+        -0.08657417795222191
+      ]
+    },
+    {
+      "seed": 40100091,
+      "start": {
+        "car_x": 0.07527007152368764,
+        "car_y": 0.09852688454299985,
+        "car_yaw": -0.10445459070083468,
+        "box_x": 0.2548347931498508,
+        "box_y": 0.05561875554271639,
+        "box_yaw": -0.1026276837172921
+      },
+      "box": [
+        0.2834561193179501,
+        0.03872271330738769
+      ]
+    },
+    {
+      "seed": 40100111,
+      "start": {
+        "car_x": 0.09852126402351175,
+        "car_y": -0.047011972603308666,
+        "car_yaw": 0.20915327219011753,
+        "box_x": 0.27743542604623195,
+        "box_y": -0.01198780420104513,
+        "box_yaw": -0.019158705961118294
+      },
+      "box": [
+        0.4512230534955594,
+        0.018834289318054212
+      ]
+    },
+    {
+      "seed": 40100120,
+      "start": {
+        "car_x": 0.3770659426189992,
+        "car_y": 0.1368155078893969,
+        "car_yaw": -0.15790574815439953,
+        "box_x": 0.5596240116010519,
+        "box_y": 0.09795059015813004,
+        "box_yaw": 0.10550834023491068
+      },
+      "box": [
+        0.6333736796233795,
+        0.038583009541609724
+      ]
+    },
+    {
+      "seed": 40100123,
+      "start": {
+        "car_x": 0.3139005389069471,
+        "car_y": 0.09999249449204234,
+        "car_yaw": -0.07419766352871884,
+        "box_x": 0.49060629193832306,
+        "box_y": 0.06438593805110837,
+        "box_yaw": 0.08564248004097746
+      },
+      "box": [
+        0.5912787736131093,
+        -0.007121924225460915
+      ]
+    },
+    {
+      "seed": 40100136,
+      "start": {
+        "car_x": 0.194959990965704,
+        "car_y": 0.06414680909424686,
+        "car_yaw": -0.07795696423885848,
+        "box_x": 0.37158753669610745,
+        "box_y": 0.021642849742376763,
+        "box_yaw": -0.08132664475512671
+      },
+      "box": [
+        0.482995149436022,
+        -0.019437487662610515
+      ]
+    },
+    {
+      "seed": 40100149,
+      "start": {
+        "car_x": 0.051720840201003676,
+        "car_y": 0.07961036812407618,
+        "car_yaw": -0.24016603532034334,
+        "box_x": 0.23573585341497416,
+        "box_y": 0.02805458903725455,
+        "box_yaw": 0.07190461140138696
+      },
+      "box": [
+        0.2828317058845304,
+        0.004533942669677948
+      ]
+    },
+    {
+      "seed": 40100155,
+      "start": {
+        "car_x": 0.20161745568619469,
+        "car_y": 0.007843122713633383,
+        "car_yaw": 0.12857735574556123,
+        "box_x": 0.37556198527951545,
+        "box_y": 0.0534638986061452,
+        "box_yaw": -0.004938100006310647
+      },
+      "box": [
+        0.394792019314055,
+        0.053458128005528814
+      ]
+    },
+    {
+      "seed": 40100162,
+      "start": {
+        "car_x": 0.015096672778654396,
+        "car_y": 0.06177271046801835,
+        "car_yaw": 0.07621418658547158,
+        "box_x": 0.18815962148065501,
+        "box_y": 0.04571755567207217,
+        "box_yaw": -0.03227144533102462
+      },
+      "box": [
+        0.33195406936164457,
+        -0.011953357240861377
+      ]
+    },
+    {
+      "seed": 40100167,
+      "start": {
+        "car_x": 0.31029267806935207,
+        "car_y": 0.095059099352484,
+        "car_yaw": -0.1380548642657793,
+        "box_x": 0.4921993602351298,
+        "box_y": 0.06441751273292451,
+        "box_yaw": 0.11085764419941316
+      },
+      "box": [
+        0.5919270160789335,
+        -0.001482428138001839
+      ]
+    },
+    {
+      "seed": 40100178,
+      "start": {
+        "car_x": 0.28523031358416406,
+        "car_y": 0.1307070901365557,
+        "car_yaw": -0.08091848554468198,
+        "box_x": 0.460315816983269,
+        "box_y": 0.09288982647875424,
+        "box_yaw": -0.05674075864498436
+      },
+      "box": [
+        0.5891522530071774,
+        0.006945011775598505
+      ]
+    },
+    {
+      "seed": 40100192,
+      "start": {
+        "car_x": 0.22111148998293978,
+        "car_y": -0.00706851996823555,
+        "car_yaw": -0.16001793228978764,
+        "box_x": 0.40072976804301275,
+        "box_y": -0.0478938833236225,
+        "box_yaw": 0.0610587268387085
+      },
+      "box": [
+        0.4254524043202108,
+        -0.04677564414707448
+      ]
+    },
+    {
+      "seed": 40100200,
+      "start": {
+        "car_x": 0.33906440815260286,
+        "car_y": 0.13230093265751547,
+        "car_yaw": -0.2774790094970989,
+        "box_x": 0.5276256520039073,
+        "box_y": 0.0872565474941146,
+        "box_yaw": -0.11749474074899531
+      },
+      "box": [
+        0.5292745327654161,
+        0.08621257212357036
+      ]
+    },
+    {
+      "seed": 40100210,
+      "start": {
+        "car_x": 0.1382209512730272,
+        "car_y": 0.030810245013473812,
+        "car_yaw": -0.20108905179687903,
+        "box_x": 0.3230800564107718,
+        "box_y": -0.012108179138394765,
+        "box_yaw": 0.10924609643124916
+      },
+      "box": [
+        0.4100217455763904,
+        -0.03502666550446093
+      ]
+    },
+    {
+      "seed": 40100214,
+      "start": {
+        "car_x": 0.3269937457721216,
+        "car_y": -0.143967294434791,
+        "car_yaw": 0.2519728253668078,
+        "box_x": 0.5121031541757362,
+        "box_y": -0.09192465714815956,
+        "box_yaw": -0.08080512798934078
+      },
+      "box": [
+        0.5121031543907587,
+        -0.09192465716396178
+      ]
+    },
+    {
+      "seed": 40100222,
+      "start": {
+        "car_x": 0.011437104859029046,
+        "car_y": -0.11171789752447443,
+        "car_yaw": 0.05166474376189356,
+        "box_x": 0.18182952729209612,
+        "box_y": -0.07609832375311253,
+        "box_yaw": -0.015568019541020287
+      },
+      "box": [
+        0.18307508565952393,
+        -0.07607715063825109
+      ]
+    },
+    {
+      "seed": 40100227,
+      "start": {
+        "car_x": 0.26829601693464755,
+        "car_y": -0.11412368796945381,
+        "car_yaw": 0.14357223524215373,
+        "box_x": 0.4493369257056776,
+        "box_y": -0.07169244012641358,
+        "box_yaw": -0.09368650777797594
+      },
+      "box": [
+        0.593375258217753,
+        0.01144078434572697
+      ]
+    },
+    {
+      "seed": 40100228,
+      "start": {
+        "car_x": 0.10012330458990765,
+        "car_y": -0.04111958661695853,
+        "car_yaw": -0.25887421192983345,
+        "box_x": 0.28002409076695967,
+        "box_y": -0.08986950055723707,
+        "box_yaw": 0.004367277496950636
+      },
+      "box": [
+        0.3218054911671638,
+        -0.07528278636761311
+      ]
+    },
+    {
+      "seed": 40100233,
+      "start": {
+        "car_x": 0.2258250384760087,
+        "car_y": 0.04781678384899129,
+        "car_yaw": -0.17614290312113895,
+        "box_x": 0.4045411835509086,
+        "box_y": -0.0030699878766543565,
+        "box_yaw": -0.03736666816002582
+      },
+      "box": [
+        0.4772724302994595,
+        -0.022844945837745018
+      ]
+    },
+    {
+      "seed": 40100245,
+      "start": {
+        "car_x": 0.06328721218222103,
+        "car_y": -0.0476651972941088,
+        "car_yaw": 0.10346365921375311,
+        "box_x": 0.23669838701802692,
+        "box_y": -0.018398303695227616,
+        "box_yaw": -0.015995371200998726
+      },
+      "box": [
+        0.3944308353886402,
+        0.02227532435631205
+      ]
+    },
+    {
+      "seed": 40100252,
+      "start": {
+        "car_x": 0.0022669040302252252,
+        "car_y": -0.04024970301582177,
+        "car_yaw": -0.07599533197541289,
+        "box_x": 0.18135639858001318,
+        "box_y": -0.024279338715137655,
+        "box_yaw": 0.11971025868478452
+      },
+      "box": [
+        0.42188917861342223,
+        0.020245740701629704
+      ]
+    },
+    {
+      "seed": 40100261,
+      "start": {
+        "car_x": 0.08859165604598274,
+        "car_y": 0.08832140773805339,
+        "car_yaw": -0.12186673371425841,
+        "box_x": 0.2645306722431442,
+        "box_y": 0.04543808985730877,
+        "box_yaw": 0.036952338182398126
+      },
+      "box": [
+        0.31901147918160333,
+        0.012603151696545363
+      ]
+    },
+    {
+      "seed": 40100262,
+      "start": {
+        "car_x": 0.22476682657298822,
+        "car_y": -0.12093098960261031,
+        "car_yaw": 0.15992290228544032,
+        "box_x": 0.4015138139426224,
+        "box_y": -0.06989330774509538,
+        "box_yaw": 0.021161631280659204
+      },
+      "box": [
+        0.5814868302149103,
+        -0.005848447599660083
+      ]
+    },
+    {
+      "seed": 40100275,
+      "start": {
+        "car_x": 0.36066906825356915,
+        "car_y": 0.03580671372227361,
+        "car_yaw": -0.1801343262539138,
+        "box_x": 0.539971855220671,
+        "box_y": -0.006126186436550454,
+        "box_yaw": -0.042877129134187925
+      },
+      "box": [
+        0.5603957532208195,
+        -0.009656831859688615
+      ]
+    }
+  ],
+  "minutes": 10.5,
+  "settings": {
+    "stage": "randomized",
+    "easy_box_distance": 0.09,
+    "randomized_box_distance_min": 0.09,
+    "randomized_box_distance_max": 0.5,
+    "randomized_box_lateral_max": 0.1,
+    "car_lateral_offset_max": 0.055,
+    "box_progress_reward_scale": 22.7,
+    "alignment_reward_scale": 0.0,
+    "target_x": 0.66,
+    "target_y": 0.0,
+    "success_radius": 0.15,
+    "success_hold_steps": 50,
+    "success_max_box_speed": 0.011,
+    "max_steps": 1500,
+    "frame_skip": 5,
+    "max_box_height": 0.075,
+    "max_box_speed": 0.11,
+    "box_floor_friction": 0.35,
+    "car_speed_limit": 0.22,
+    "car_speed_penalty_per_second": 22.7,
+    "lost_bumper_contact_grace_s": 0.25,
+    "target_overshoot_penalty": 0.0,
+    "uncontrolled_box_penalty": 0.05,
+    "leave_box_distance": 0.0,
+    "leave_box_time_s": 1.0,
+    "leave_box_penalty": 0.0,
+    "throttle_limit": 1.0,
+    "observe_time_left": false,
+    "privileged_critic_inputs": true,
+    "lidar_num_rays": 32,
+    "lidar_max_range": 1.0,
+    "lidar_noise_std": 0.002,
+    "camera": false,
+    "camera_width": 48,
+    "camera_height": 48,
+    "box_mass_scale": 1.0,
+    "friction_scale": 1.0
+  }
+}

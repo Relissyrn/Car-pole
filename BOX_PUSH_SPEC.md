@@ -127,6 +127,21 @@ zone in 4.8 s, including the 0.5 s hold.
 `ActionNoise` adds seeded Gaussian action noise and clips to the action bounds.
 Both are Gymnasium wrappers around `BoxPushEnv`; they can be independently
 enabled or composed.
+`ActionHistory` (`make_environment(..., action_history_steps=N)`) adds the
+last N commands to the state vector, as the policy sent them, newest first:
+throttle and steering one step ago, then two steps ago, and so on, all zero
+after reset. It wraps the other two, so under a delay the policy sees the
+commands that have not reached the wheels yet; a real car's controller knows
+what it sent, so the values need no sensor. The 2N values go in just before
+the time-left feature, which stays last. Vector observations only (no camera).
+`BoxPushSettings.privileged_critic_inputs` adds 14 values only the simulator
+knows (`box_push.PRIVILEGED_INPUTS`: the true box position in the car's frame
+and from the target, its yaw as sin and cos of 4x the angle, its velocity,
+bumper contact, whether it fits the zone, and the success hold count as a
+fraction) after the target and before anything `ActionHistory` inserts, so
+`privileged_input_slice(settings)` gives the same range with or without the
+history. They are for a critic only: `box_push_policy.PrivilegedCriticPolicy`
+zeroes them before its actor, so the driving policy uses what the car senses.
 
 Physics mismatch is evaluated on the same task by scaling box mass and ground,
 tire, and box friction at model construction.
@@ -176,11 +191,49 @@ from `--throttle-noise-cap-from-steps` and `--steer-noise-cap-from-steps` on,
 lowering it before each rollout; an action without a cap keeps its learned
 noise, and deterministic actions don't use either. The saved config records
 the step each cap first applied and the final noise of each action.
+`--action-history N` trains with `ActionHistory`; give N steps of 10 ms that
+cover the largest delay. Resumed from a checkpoint trained without it, the
+script first saves a widened copy beside the run
+(`<output stem>_widened_start.zip`): the first actor and critic layers get a
+zero weight for each new input, and the optimizer's running moments zeros in
+the same places, so training starts from exactly the old policy. The script
+stops if the copy's action means or values differ from the checkpoint's by
+more than 1e-5; the config records `action_history_steps` and `widened_start`.
+Evaluate (`evaluate_box_push.py --action-history N`) and watch
+(`watch_box_push.py --action-history N`, which also takes `--latency-steps`)
+such a model with the same N. `evaluate_box_push.py --random-start-seed-base`
+picks another set of random starts than the default (reset seeds from
+3,000,000).
 `--alignment-reward-scale` (training episodes only, default 0 = off) pays this
 much per metre the box's sideways offset from the target shrinks during a
 controlled push with recent bumper contact, and charges as much per metre it
 grows at any time, so an episode earns at most its start offset times the
 scale.
+`teach_box_push.py` trains a policy by imitation instead (reward analysis doc,
+"Toward 100% with no delay"). `box_push_teacher.py` is a scripted driver that
+reads the true box pose and decides from the current state alone: it backs off
+along the line through the box centre when the bumper meets the box more than
+3 cm off centre or 0.3 rad askew (at most 0.19 m, under the 0.2 m leave cut),
+drives back onto that line, pushes while steering toward the target and the
+box centre, and stops once the box fits the zone with a margin. It solves 996
+of 1,000 random starts. The script runs DAgger: the teacher drives the first
+round; in each later round the student drives (half the episodes with 0.05
+action noise), the teacher labels every second state it reaches, and the
+student's mean command is refitted to all labels so far (absolute error,
+throttle x4; `--loss mse` fits the mean instead, which left the first
+student stuck pressing on the box where the teacher switches between pushing
+and backing off). The student is a `PrivilegedCriticPolicy` with 256x256 ReLU
+layers and an input scale fixed from the teacher's states (stored in the
+model, so `model.predict` needs nothing extra); its critic is left untrained.
+Its log records each round's success with and without noise and how often the
+student's throttle direction agrees with the teacher's. The student reads the
+same 42 inputs as the PPO-trained cars; evaluate and watch it with
+`--hide-time-left`. `--critic-inputs` adds the critic-only values (ignored by
+the actor) for PPO fine-tuning with `train_box_push.py --resume-from <model>
+--privileged-critic --hide-time-left --freeze-actor-steps N`: until N steps
+only the critic trains, on GAE lambda 1 targets (`--freeze-actor-gae-lambda`),
+so the first PPO updates don't follow an untrained critic. Such a model is
+evaluated and watched with `--privileged-critic --hide-time-left`.
 The sensor is configurable with `--lidar-num-rays`, `--lidar-max-range`, and
 `--lidar-noise-std`. Policies trained with the previous direct box-pose
 observation are incompatible and must not be evaluated in this sensor setup.

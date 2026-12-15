@@ -42,12 +42,12 @@ def fixed_evaluation_starts(target_x, target_y):
 RANDOM_START_SEED_BASE = 3_000_000
 
 
-def random_training_starts(settings, count):
+def random_training_starts(settings, count, seed_base=RANDOM_START_SEED_BASE):
     """Sample `count` start poses from the randomized training range."""
     env = make_environment(settings)
     try:
         return tuple(
-            env.reset(seed=RANDOM_START_SEED_BASE + index)[1]["start_pose"]
+            env.reset(seed=seed_base + index)[1]["start_pose"]
             for index in range(count)
         )
     finally:
@@ -107,7 +107,8 @@ def _heatmap_svg(success_rates):
 
 
 def evaluate_model(
-    model_path, seed, settings, latency_steps, noise_std, evaluation_starts
+    model_path, seed, settings, latency_steps, noise_std, evaluation_starts,
+    action_history_steps=0,
 ):
     model = PPO.load(str(model_path), device="cpu")
     env = make_environment(
@@ -115,6 +116,7 @@ def evaluate_model(
         latency_steps=latency_steps,
         action_noise_std=noise_std,
         noise_seed=seed,
+        action_history_steps=action_history_steps,
     )
     episodes = []
     try:
@@ -188,6 +190,12 @@ def main():
         required=True,
     )
     parser.add_argument("--latency-steps", type=int, default=0)
+    parser.add_argument(
+        "--action-history",
+        type=int,
+        default=0,
+        help="For models trained with --action-history: the same number of steps.",
+    )
     parser.add_argument("--noise-std", type=float, default=0.0)
     parser.add_argument("--box-mass-scale", type=float, default=DEFAULTS.box_mass_scale)
     parser.add_argument("--friction-scale", type=float, default=DEFAULTS.friction_scale)
@@ -199,6 +207,14 @@ def main():
         "--hide-time-left",
         action="store_true",
         help="For models trained with --hide-time-left: hold the time-left feature at 0.",
+    )
+    parser.add_argument(
+        "--privileged-critic",
+        action="store_true",
+        help=(
+            "For models trained with --privileged-critic (teach_box_push.py): "
+            "add the critic-only values the model's observation carries."
+        ),
     )
     parser.add_argument(
         "--throttle-limit",
@@ -235,6 +251,16 @@ def main():
             "same starts for every model) instead of the fixed 20-start grid."
         ),
     )
+    parser.add_argument(
+        "--random-start-seed-base",
+        type=int,
+        default=RANDOM_START_SEED_BASE,
+        help=(
+            "First reset seed of the --random-starts set. The default set "
+            "has been used to compare models; another base (e.g. 6000000) "
+            "gives starts no earlier test has seen."
+        ),
+    )
     parser.add_argument("--tuning-runs", type=int, required=True)
     parser.add_argument("--tuning-timesteps", type=int, required=True)
     parser.add_argument(
@@ -257,6 +283,12 @@ def main():
         parser.error("--random-starts must be non-negative.")
     if args.latency_steps < 0 or args.noise_std < 0:
         parser.error("Latency and noise settings must be non-negative.")
+    if args.action_history < 0:
+        parser.error("--action-history must be 0 (off) or positive.")
+    if args.action_history and args.camera:
+        parser.error("--action-history supports vector observations only, not --camera.")
+    if args.random_start_seed_base < 0:
+        parser.error("--random-start-seed-base must be non-negative.")
     if not np.isfinite(args.noise_std):
         parser.error("--noise-std must be finite.")
     if not np.all(np.isfinite((args.target_x, args.target_y))):
@@ -304,11 +336,14 @@ def main():
             box_progress_reward_scale=args.box_progress_reward_scale,
             observe_time_left=not args.hide_time_left,
             throttle_limit=args.throttle_limit,
+            privileged_critic_inputs=args.privileged_critic,
         )
     except ValueError as error:
         parser.error(str(error))
     evaluation_starts = (
-        random_training_starts(settings, args.random_starts)
+        random_training_starts(
+            settings, args.random_starts, args.random_start_seed_base
+        )
         if args.random_starts
         else fixed_evaluation_starts(settings.target_x, settings.target_y)
     )
@@ -320,6 +355,7 @@ def main():
             args.latency_steps,
             args.noise_std,
             evaluation_starts,
+            args.action_history,
         )
         for model_path, seed in zip(args.models, seeds)
     ]
@@ -350,6 +386,7 @@ def main():
         "variant": args.variant,
         "settings": {
             "latency_steps": args.latency_steps,
+            "action_history_steps": args.action_history,
             "action_noise_std": args.noise_std,
             "box_mass_scale": args.box_mass_scale,
             "friction_scale": args.friction_scale,
@@ -360,6 +397,7 @@ def main():
             ),
             "target_overshoot_penalty": args.target_overshoot_penalty,
             "hide_time_left": args.hide_time_left,
+            "privileged_critic": args.privileged_critic,
             "throttle_limit": args.throttle_limit,
             "uncontrolled_box_penalty": args.uncontrolled_box_penalty,
             "success_max_box_speed": args.success_max_box_speed,
@@ -388,7 +426,7 @@ def main():
                 "random_training_range" if args.random_starts else "fixed_grid"
             ),
             "random_start_seed_base": (
-                RANDOM_START_SEED_BASE if args.random_starts else None
+                args.random_start_seed_base if args.random_starts else None
             ),
             "start_count": len(evaluation_starts),
             "identical_fixed_starts_for_every_seed_and_variant": True,
